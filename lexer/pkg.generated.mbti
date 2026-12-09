@@ -1,0 +1,70 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "Frank6068/moonlogql/lexer"
+
+import {
+  "Frank6068/moonlogql/ast",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn parse_byte_size(String) -> Double?
+
+pub fn parse_duration_ns(String) -> Int64?
+
+pub fn tokenize(String) -> LexResult
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct LexResult {
+  tokens : Array[Token]
+  diagnostics : Array[@ast.Diagnostic]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Token {
+  kind : TokenKind
+  span : @ast.Span
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TokenKind {
+  Ident(String)
+  Str(String)
+  RawStr(String)
+  Number(Double, String)
+  Duration(Int64, String)
+  ByteSize(Double, String)
+  PipeEq
+  PipeTilde
+  BangEq
+  BangTilde
+  EqTilde
+  EqEq
+  Eq
+  Lt
+  Lte
+  Gt
+  Gte
+  Pipe
+  Plus
+  Minus
+  Star
+  Slash
+  Percent
+  Caret
+  LBrace
+  RBrace
+  LParen
+  RParen
+  LBracket
+  RBracket
+  Comma
+  Eof
+}
+pub fn TokenKind::describe(Self) -> String
+
+// Type aliases
+
+// Traits

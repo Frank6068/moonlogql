@@ -1,0 +1,201 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "Frank6068/moonlogql/ast"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn format_duration_ns(Int64) -> String
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Diagnostic {
+  phase : String
+  message : String
+  span : Span
+}
+pub fn Diagnostic::format(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FilterValue {
+  Str(String)
+  Number(Double)
+  DurationNs(Int64)
+  Bytes(Double)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Grouping {
+  None
+  By(Array[String])
+  Without(Array[String])
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LabelCmpOp {
+  Eq
+  Neq
+  Regex
+  NotRegex
+  Lt
+  Lte
+  Gt
+  Gte
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LabelFilterExpr {
+  Compare(String, LabelCmpOp, FilterValue, Span)
+  And(LabelFilterExpr, LabelFilterExpr, Span)
+  Or(LabelFilterExpr, LabelFilterExpr, Span)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct LabelMapping {
+  target : String
+  source : String
+  is_template : Bool
+  span : Span
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct LabelMatcher {
+  name : String
+  op : MatchOp
+  value : String
+  span : Span
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LineFilterOp {
+  Contains
+  NotContains
+  Regex
+  NotRegex
+}
+pub fn LineFilterOp::to_logql(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct LogQuery {
+  selector : StreamSelector
+  stages : Array[PipelineStage]
+  span : Span
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum MatchOp {
+  Eq
+  Neq
+  Regex
+  NotRegex
+}
+pub fn MatchOp::to_logql(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum MetricBinOp {
+  Add
+  Sub
+  Mul
+  Div
+  Mod
+  Pow
+  Eq
+  Neq
+  Lt
+  Lte
+  Gt
+  Gte
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum MetricExpr {
+  Number(Double, Span)
+  RangeAgg(RangeAggOp, Double?, LogQuery, Int64, Int64?, Span)
+  VectorAgg(VectorAggOp, Int32?, Grouping, MetricExpr, Span)
+  Binary(MetricBinOp, Bool, MetricExpr, MetricExpr, Span)
+  UnaryNeg(MetricExpr, Span)
+}
+pub fn MetricExpr::span(Self) -> Span
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PipelineStage {
+  LineFilter(LineFilterOp, String, Span)
+  JsonParser(Array[LabelMapping], Span)
+  LogfmtParser(Array[LabelMapping], Span)
+  PatternParser(String, Span)
+  RegexpParser(String, Span)
+  LabelFilter(LabelFilterExpr, Span)
+  LineFormat(String, Span)
+  LabelFormat(Array[LabelMapping], Span)
+  Drop(Array[String], Span)
+  Keep(Array[String], Span)
+  Decolorize(Span)
+  Unwrap(String, UnwrapConv, Span)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Query {
+  Log(LogQuery)
+  Metric(MetricExpr)
+}
+pub fn Query::span(Self) -> Span
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RangeAggOp {
+  CountOverTime
+  Rate
+  BytesOverTime
+  BytesRate
+  SumOverTime
+  AvgOverTime
+  MinOverTime
+  MaxOverTime
+  QuantileOverTime
+  AbsentOverTime
+}
+pub fn RangeAggOp::to_logql(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Span {
+  start_line : Int32
+  start_col : Int32
+  end_line : Int32
+  end_col : Int32
+}
+pub fn Span::merge(Self, Self) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StreamSelector {
+  matchers : Array[LabelMatcher]
+  span : Span
+}
+pub fn StreamSelector::to_logql(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum UnwrapConv {
+  Numeric
+  Duration
+  DurationSeconds
+  Bytes
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum VectorAggOp {
+  Sum
+  Avg
+  Count
+  Min
+  Max
+  Topk
+  Bottomk
+  Stdvar
+  Stddev
+}
+pub fn VectorAggOp::to_logql(Self) -> String
+
+// Type aliases
+
+// Traits

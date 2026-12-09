@@ -1,0 +1,9 @@
+import {
+  "Frank6068/moonlogql/ast",
+  "Frank6068/moonlogql/lexer",
+  "Frank6068/moonlogql/parser",
+  "Frank6068/moonlogql/re2",
+  "moonbitlang/core/json",
+  "moonbitlang/core/math",
+  "moonbitlang/core/string",
+}

@@ -1,0 +1,97 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "Frank6068/moonlogql/eval"
+
+import {
+  "Frank6068/moonlogql/ast",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn apply_json_parser(String, Array[@ast.LabelMapping], Map[String, String]) -> Unit
+
+pub fn apply_logfmt_parser(String, Array[@ast.LabelMapping], Map[String, String]) -> Unit
+
+pub fn apply_pattern_parser(String, String, Map[String, String]) -> Unit
+
+pub fn canonical_labels(Map[String, String]) -> Array[(String, String)]
+
+pub fn format_label_set(Array[(String, String)]) -> String
+
+pub fn format_metric_value(Double) -> String
+
+pub fn lex_compare_string(String, String) -> Int32
+
+pub fn render_template(String, String, Map[String, String]) -> String
+
+pub fn strip_ansi(String) -> String
+
+pub fn utf8_byte_len(String) -> Int32
+
+pub fn validate_query(@ast.Query) -> Array[@ast.Diagnostic]
+
+// Errors
+
+// Types and methods
+pub struct Engine {
+  streams : Array[LogStream]
+}
+pub fn Engine::add_entry(Self, Map[String, String], Int64, String) -> Unit
+pub fn Engine::add_stream(Self, Map[String, String], Array[LogEntry]) -> Unit
+pub fn Engine::entry_count(Self) -> Int32
+pub fn Engine::load_loki_json(Self, String) -> Result[Int32, String]
+pub fn Engine::new() -> Self
+pub fn Engine::query(Self, String, at_ns? : Int64) -> EvalOutput
+pub fn Engine::query_range(Self, String, Int64, Int64, Int64) -> EvalOutput
+pub fn Engine::stream_count(Self) -> Int32
+
+#derive(Eq, @debug.Debug)
+pub(all) struct EvalOutput {
+  result : QueryResult?
+  diagnostics : Array[@ast.Diagnostic]
+}
+pub fn EvalOutput::is_ok(Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct LogEntry {
+  ts_ns : Int64
+  line : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct LogStream {
+  labels : Map[String, String]
+  entries : Array[LogEntry]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MatrixSeries {
+  labels : Array[(String, String)]
+  values : Array[(Int64, Double)]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MetricSample {
+  labels : Array[(String, String)]
+  ts_ns : Int64
+  value : Double
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum QueryResult {
+  Streams(Array[StreamResult])
+  Vector(Array[MetricSample])
+  Matrix(Array[MatrixSeries])
+  Scalar(Double, Int64)
+}
+pub fn QueryResult::format_pretty(Self) -> String
+pub fn QueryResult::to_loki_json(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StreamResult {
+  labels : Array[(String, String)]
+  entries : Array[LogEntry]
+}
+
+// Type aliases
+
+// Traits

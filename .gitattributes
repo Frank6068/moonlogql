@@ -1,0 +1,6 @@
+*.mbt text eol=lf
+*.mbti text eol=lf
+*.md text eol=lf
+*.pkg text eol=lf
+*.mod text eol=lf
+*.yml text eol=lf

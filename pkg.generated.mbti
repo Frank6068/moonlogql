@@ -1,0 +1,54 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "Frank6068/moonlogql"
+
+import {
+  "Frank6068/moonlogql/ast",
+  "Frank6068/moonlogql/eval",
+  "Frank6068/moonlogql/parser",
+}
+
+// Values
+pub fn format_labels(Array[(String, String)]) -> String
+
+pub fn new_engine() -> @eval.Engine
+
+pub fn parse(String) -> @parser.ParseResult
+
+pub fn validate(String) -> Array[@ast.Diagnostic]
+
+pub fn version() -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+pub using @ast {type Diagnostic}
+
+pub using @eval {type Engine}
+
+pub using @eval {type EvalOutput}
+
+pub using @eval {type LogEntry}
+
+pub using @ast {type LogQuery}
+
+pub using @eval {type LogStream}
+
+pub using @eval {type MatrixSeries}
+
+pub using @ast {type MetricExpr}
+
+pub using @eval {type MetricSample}
+
+pub using @parser {type ParseResult}
+
+pub using @ast {type Query}
+
+pub using @eval {type QueryResult}
+
+pub using @ast {type Span}
+
+pub using @eval {type StreamResult}
+
+// Traits

@@ -1,0 +1,36 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "Frank6068/moonlogql/re2"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/string",
+}
+
+// Values
+pub fn compile_re2(String) -> Result[CompiledRegex, String]
+
+pub fn compile_re2_full(String) -> Result[CompiledRegex, String]
+
+pub fn translate_re2(String) -> TranslatedPattern
+
+// Errors
+
+// Types and methods
+pub struct CompiledRegex {
+  source : String
+  translated : String
+  group_names : Array[String]
+  re : @string.Regex
+}
+pub fn CompiledRegex::extract_named(Self, String) -> Array[(String, String)]?
+pub fn CompiledRegex::is_match(Self, String) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TranslatedPattern {
+  pattern : String
+  group_names : Array[String]
+}
+
+// Type aliases
+
+// Traits
