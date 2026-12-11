@@ -92,3 +92,44 @@ test "query and metric_expr span accessors" {
   let q : @ast.Query = Metric(me)
   assert_eq(q.span(), sp)
 }
+
+///|
+test "Loki v3.7 pattern line filter ops format to |> and !>" {
+  assert_eq(@ast.LineFilterOp::Pattern.to_logql(), "|>")
+  assert_eq(@ast.LineFilterOp::NotPattern.to_logql(), "!>")
+}
+
+///|
+test "Loki v3.7 range agg ops format cleanly" {
+  assert_eq(@ast.RangeAggOp::RateCounter.to_logql(), "rate_counter")
+  assert_eq(@ast.RangeAggOp::FirstOverTime.to_logql(), "first_over_time")
+  assert_eq(@ast.RangeAggOp::LastOverTime.to_logql(), "last_over_time")
+  assert_eq(@ast.RangeAggOp::StdvarOverTime.to_logql(), "stdvar_over_time")
+  assert_eq(@ast.RangeAggOp::StddevOverTime.to_logql(), "stddev_over_time")
+}
+
+///|
+test "Loki v3.7 vector agg approx_topk formats cleanly" {
+  assert_eq(@ast.VectorAggOp::ApproxTopk.to_logql(), "approx_topk")
+}
+
+///|
+test "MetricExpr span covers all v3.7 variants" {
+  let sp : @ast.Span = {
+    start_line: 1,
+    start_col: 1,
+    end_line: 1,
+    end_col: 10,
+  }
+  let num : @ast.MetricExpr = Number(1.0, sp)
+  assert_eq(@ast.MetricExpr::VectorFn(num, sp).span(), sp)
+  assert_eq(@ast.MetricExpr::Sort(num, true, sp).span(), sp)
+  assert_eq(
+    @ast.MetricExpr::LabelReplace(num, "d", "$1", "s", ".*", sp).span(),
+    sp,
+  )
+  assert_eq(
+    @ast.MetricExpr::Subquery(MaxOverTime, None, num, 60L, None, None, None, sp).span(),
+    sp,
+  )
+}

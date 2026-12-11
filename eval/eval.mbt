@@ -1,15 +1,16 @@
 ///|
-/// Pure MoonBit Grafana Loki LogQL query engine.
-/// Stores timestamped log streams in memory and executes both Log Pipeline queries
-/// and time-windowed Log-to-Metric queries (instant and range/matrix).
+/// Pure MoonBit Grafana Loki v3.7.11 LogQL query engine.
+/// Stores timestamped log streams (with optional Loki v3 Structured Metadata) in memory
+/// and executes Log Pipeline queries, instant Metric queries, range Matrix queries, and subqueries.
 pub struct Engine {
   streams : Array[LogStream]
+  meta_streams : Array[Array[Map[String, String]]]
 }
 
 ///|
 /// Create a new empty LogQL query engine.
 pub fn Engine::new() -> Engine {
-  { streams: [], }
+  { streams: [], meta_streams: [], }
 }
 
 ///|
@@ -29,30 +30,46 @@ pub fn Engine::entry_count(self : Engine) -> Int32 {
 }
 
 ///|
-/// Add a stream of timestamped entries with static stream labels.
-/// If a stream with the exact same canonical labels already exists, entries are merged
-/// and kept sorted chronologically.
-pub fn Engine::add_stream(
+fn sort_paired_entries(paired : Array[(LogEntry, Map[String, String])]) -> Unit {
+  paired.sort_by(fn(a, b) {
+    if a.0.ts_ns < b.0.ts_ns {
+      -1
+    } else if a.0.ts_ns > b.0.ts_ns {
+      1
+    } else {
+      0
+    }
+  })
+}
+
+///|
+/// Add a stream of `(LogEntry, structured_metadata)` pairs with static stream labels.
+/// If a stream with the exact same canonical labels exists, entries are merged chronologically.
+pub fn Engine::add_stream_with_metadata(
   self : Engine,
   labels : Map[String, String],
-  entries : Array[LogEntry],
+  items : Array[(LogEntry, Map[String, String])],
 ) -> Unit {
   let canon = canonical_labels(labels)
   let key = format_label_set(canon)
-  for existing in self.streams {
+  for idx = 0; idx < self.streams.length(); idx = idx + 1 {
+    let existing = self.streams[idx]
     if format_label_set(canonical_labels(existing.labels)) == key {
-      for e in entries {
-        existing.entries.push(e)
+      let paired : Array[(LogEntry, Map[String, String])] = []
+      let existing_meta = self.meta_streams[idx]
+      for k = 0; k < existing.entries.length(); k = k + 1 {
+        paired.push((existing.entries[k], existing_meta[k]))
       }
-      existing.entries.sort_by(fn(a, b) {
-        if a.ts_ns < b.ts_ns {
-          -1
-        } else if a.ts_ns > b.ts_ns {
-          1
-        } else {
-          0
-        }
-      })
+      for it in items {
+        paired.push((it.0, clone_labels(it.1)))
+      }
+      sort_paired_entries(paired)
+      existing.entries.clear()
+      existing_meta.clear()
+      for p in paired {
+        existing.entries.push(p.0)
+        existing_meta.push(p.1)
+      }
       return
     }
   }
@@ -60,20 +77,33 @@ pub fn Engine::add_stream(
   for pair in canon {
     clean_labels[pair.0] = pair.1
   }
-  let copy_entries : Array[LogEntry] = []
-  for e in entries {
-    copy_entries.push(e)
+  let paired : Array[(LogEntry, Map[String, String])] = []
+  for it in items {
+    paired.push((it.0, clone_labels(it.1)))
   }
-  copy_entries.sort_by(fn(a, b) {
-    if a.ts_ns < b.ts_ns {
-      -1
-    } else if a.ts_ns > b.ts_ns {
-      1
-    } else {
-      0
-    }
-  })
+  sort_paired_entries(paired)
+  let copy_entries : Array[LogEntry] = []
+  let copy_meta : Array[Map[String, String]] = []
+  for p in paired {
+    copy_entries.push(p.0)
+    copy_meta.push(p.1)
+  }
   self.streams.push({ labels: clean_labels, entries: copy_entries, })
+  self.meta_streams.push(copy_meta)
+}
+
+///|
+/// Add a stream of timestamped entries with static stream labels.
+pub fn Engine::add_stream(
+  self : Engine,
+  labels : Map[String, String],
+  entries : Array[LogEntry],
+) -> Unit {
+  let items : Array[(LogEntry, Map[String, String])] = []
+  for e in entries {
+    items.push((e, Map([])))
+  }
+  self.add_stream_with_metadata(labels, items)
 }
 
 ///|
@@ -85,6 +115,18 @@ pub fn Engine::add_entry(
   line : String,
 ) -> Unit {
   self.add_stream(labels, [{ ts_ns, line, }])
+}
+
+///|
+/// Append a single timestamped log line with Loki v3 Structured Metadata.
+pub fn Engine::add_entry_with_metadata(
+  self : Engine,
+  labels : Map[String, String],
+  ts_ns : Int64,
+  line : String,
+  metadata : Map[String, String],
+) -> Unit {
+  self.add_stream_with_metadata(labels, [({ ts_ns, line, }, metadata)])
 }
 
 ///|
@@ -125,8 +167,8 @@ fn parse_int64_str(raw : String) -> Int64? {
 
 ///|
 /// Ingest logs directly from Grafana Loki Push API JSON (`{"streams":[...]}`)
-/// or Loki Query API streams JSON (`{"status":"success","data":{"resultType":"streams","result":[...]}}`).
-/// Returns the number of ingested log entries on success.
+/// or Loki Query API streams JSON (`{"status":"success","data":{"resultType":"streams","result":[...]}}`),
+/// including optional Loki v3 Structured Metadata third tuple elements `["ts", "line", {"trace_id": "..."}]`.
 pub fn Engine::load_loki_json(
   self : Engine,
   raw_json : String,
@@ -172,7 +214,7 @@ pub fn Engine::load_loki_json(
             }
           _ => return Err("stream object missing `stream` label map")
         }
-        let entries : Array[LogEntry] = []
+        let entries : Array[(LogEntry, Map[String, String])] = []
         match obj.get("values") {
           Some(Array(vals)) =>
             for pair in vals {
@@ -192,7 +234,20 @@ pub fn Engine::load_loki_json(
                     String(s) => s
                     _ => return Err("expected log line string in Loki values")
                   }
-                  entries.push({ ts_ns, line, })
+                  let meta : Map[String, String] = Map([])
+                  if items.length() >= 3 {
+                    match items[2] {
+                      Object(mobj) =>
+                        for mk, mv in mobj {
+                          match json_scalar_to_string(mv) {
+                            Some(ms) => meta[mk] = ms
+                            None => ()
+                          }
+                        }
+                      _ => ()
+                    }
+                  }
+                  entries.push(({ ts_ns, line, }, meta))
                   ingested = ingested + 1
                 }
                 _ => return Err("expected `[ts_ns, line]` pair in `values`")
@@ -200,7 +255,7 @@ pub fn Engine::load_loki_json(
             }
           _ => return Err("stream object missing `values` array")
         }
-        self.add_stream(labels, entries)
+        self.add_stream_with_metadata(labels, entries)
       }
       _ => return Err("expected JSON object for each stream entry")
     }
@@ -246,8 +301,73 @@ fn validate_label_filter_expr(
             message: "regex label filter operator requires a string pattern",
             span,
           })
+        (Eq, Ip(pat)) | (Neq, Ip(pat)) =>
+          match parse_ip_matcher(pat) {
+            Ok(_) => ()
+            Err(msg) => diags.push({ phase: "validator", message: msg, span, })
+          }
+        (_, Ip(_)) =>
+          diags.push({
+            phase: "validator",
+            message: "`ip(...)` label filter only supports `==`/`=` and `!=`",
+            span,
+          })
         _ => ()
       }
+  }
+}
+
+///|
+fn validate_stage(
+  st : @ast.PipelineStage,
+  allow_unwrap : Bool,
+  diags : Array[@ast.Diagnostic],
+) -> Unit {
+  match st {
+    LineFilter(Regex, pat, span) | LineFilter(NotRegex, pat, span) =>
+      match @re2.compile_re2(pat) {
+        Ok(_) => ()
+        Err(msg) => diags.push({ phase: "validator", message: msg, span, })
+      }
+    LineFilterIp(op, pat, span) => {
+      if !(op is Contains) && !(op is NotContains) {
+        diags.push({
+          phase: "validator",
+          message: "`ip(...)` line filter only supports `|=` and `!=`",
+          span,
+        })
+      }
+      match parse_ip_matcher(pat) {
+        Ok(_) => ()
+        Err(msg) => diags.push({ phase: "validator", message: msg, span, })
+      }
+    }
+    LineFilterOr(branches, _) =>
+      for b in branches {
+        validate_stage(b, allow_unwrap, diags)
+      }
+    RegexpParser(pat, span) =>
+      match @re2.compile_re2(pat) {
+        Ok(_) => ()
+        Err(msg) => diags.push({ phase: "validator", message: msg, span, })
+      }
+    LabelFilter(expr, _) => validate_label_filter_expr(expr, diags)
+    DropExpr(items, _) | KeepExpr(items, _) =>
+      for it in items {
+        match it {
+          Matcher(expr) => validate_label_filter_expr(expr, diags)
+          Name(_) => ()
+        }
+      }
+    Unwrap(_, _, span) =>
+      if !allow_unwrap {
+        diags.push({
+          phase: "validator",
+          message: "`| unwrap` is only valid inside a range metric aggregation (e.g. `avg_over_time(... | unwrap latency [5m])`)",
+          span,
+        })
+      }
+    _ => ()
   }
 }
 
@@ -279,27 +399,75 @@ fn validate_log_query(
     }
   }
   for st in lq.stages {
-    match st {
-      LineFilter(Regex, pat, span) | LineFilter(NotRegex, pat, span) =>
-        match @re2.compile_re2(pat) {
-          Ok(_) => ()
-          Err(msg) => diags.push({ phase: "validator", message: msg, span, })
-        }
-      RegexpParser(pat, span) =>
-        match @re2.compile_re2(pat) {
-          Ok(_) => ()
-          Err(msg) => diags.push({ phase: "validator", message: msg, span, })
-        }
-      LabelFilter(expr, _) => validate_label_filter_expr(expr, diags)
-      Unwrap(_, _, span) =>
-        if !allow_unwrap {
-          diags.push({
-            phase: "validator",
-            message: "`| unwrap` is only valid inside a range metric aggregation (e.g. `avg_over_time(... | unwrap latency [5m])`)",
-            span,
-          })
-        }
-      _ => ()
+    validate_stage(st, allow_unwrap, diags)
+  }
+}
+
+///|
+fn validate_range_agg_common(
+  rop : @ast.RangeAggOp,
+  phi_opt : Double?,
+  lq : @ast.LogQuery,
+  range_ns : Int64,
+  offset_ns : Int64?,
+  span : @ast.Span,
+  diags : Array[@ast.Diagnostic],
+) -> Unit {
+  validate_log_query(lq, true, diags)
+  if range_ns <= 0L {
+    diags.push({
+      phase: "validator",
+      message: "range duration must be positive",
+      span,
+    })
+  }
+  match offset_ns {
+    Some(off) if off < 0L =>
+      diags.push({
+        phase: "validator",
+        message: "offset duration must be non-negative",
+        span,
+      })
+    _ => ()
+  }
+  let unwrapped = has_unwrap_stage(lq)
+  match rop {
+    RateCounter
+    | SumOverTime
+    | AvgOverTime
+    | MinOverTime
+    | MaxOverTime
+    | FirstOverTime
+    | LastOverTime
+    | StdvarOverTime
+    | StddevOverTime
+    | QuantileOverTime =>
+      if !unwrapped {
+        diags.push({
+          phase: "validator",
+          message: "`\{rop.to_logql()}` requires an `| unwrap <label>` stage",
+          span,
+        })
+      }
+    BytesOverTime | BytesRate =>
+      if unwrapped {
+        diags.push({
+          phase: "validator",
+          message: "`\{rop.to_logql()}` cannot be combined with `| unwrap`",
+          span,
+        })
+      }
+    _ => ()
+  }
+  if rop is QuantileOverTime {
+    match phi_opt {
+      Some(phi) if phi >= 0.0 && phi <= 1.0 => ()
+      _ =>
+        diags.push({
+          phase: "validator",
+          message: "`quantile_over_time` quantile must be between 0 and 1",
+          span,
+        })
     }
   }
 }
@@ -311,13 +479,21 @@ fn validate_metric_expr(
 ) -> Unit {
   match expr {
     Number(_, _) => ()
-    UnaryNeg(inner, _) => validate_metric_expr(inner, diags)
-    Binary(_, _, lhs, rhs, _) => {
+    UnaryNeg(inner, _) | VectorFn(inner, _) | Sort(inner, _, _) =>
+      validate_metric_expr(inner, diags)
+    LabelReplace(inner, _, _, _, regex, span) => {
+      validate_metric_expr(inner, diags)
+      match @re2.compile_re2_full(regex) {
+        Ok(_) => ()
+        Err(msg) => diags.push({ phase: "validator", message: msg, span, })
+      }
+    }
+    Binary(_, _, lhs, rhs, _) | BinaryMatch(_, _, _, lhs, rhs, _) => {
       validate_metric_expr(lhs, diags)
       validate_metric_expr(rhs, diags)
     }
     VectorAgg(vop, k_opt, _, inner, span) => {
-      if vop is Topk || vop is Bottomk {
+      if vop is Topk || vop is Bottomk || vop is ApproxTopk {
         match k_opt {
           Some(k) if k >= 1 => ()
           _ =>
@@ -330,14 +506,28 @@ fn validate_metric_expr(
       }
       validate_metric_expr(inner, diags)
     }
-    RangeAgg(rop, phi_opt, lq, range_ns, offset_ns, span) => {
-      validate_log_query(lq, true, diags)
+    RangeAgg(rop, phi_opt, lq, range_ns, offset_ns, span)
+    | RangeAggAt(rop, phi_opt, lq, range_ns, offset_ns, _, span) =>
+      validate_range_agg_common(
+        rop, phi_opt, lq, range_ns, offset_ns, span, diags,
+      )
+    Subquery(rop, phi_opt, inner, range_ns, step_ns, offset_ns, _, span) => {
+      validate_metric_expr(inner, diags)
       if range_ns <= 0L {
         diags.push({
           phase: "validator",
-          message: "range duration must be positive",
+          message: "subquery range duration must be positive",
           span,
         })
+      }
+      match step_ns {
+        Some(st) if st <= 0L =>
+          diags.push({
+            phase: "validator",
+            message: "subquery step duration must be positive",
+            span,
+          })
+        _ => ()
       }
       match offset_ns {
         Some(off) if off < 0L =>
@@ -346,30 +536,6 @@ fn validate_metric_expr(
             message: "offset duration must be non-negative",
             span,
           })
-        _ => ()
-      }
-      let unwrapped = has_unwrap_stage(lq)
-      match rop {
-        SumOverTime
-        | AvgOverTime
-        | MinOverTime
-        | MaxOverTime
-        | QuantileOverTime =>
-          if !unwrapped {
-            diags.push({
-              phase: "validator",
-              message: "`\{rop.to_logql()}` requires an `| unwrap <label>` stage",
-              span,
-            })
-          }
-        BytesOverTime | BytesRate =>
-          if unwrapped {
-            diags.push({
-              phase: "validator",
-              message: "`\{rop.to_logql()}` cannot be combined with `| unwrap`",
-              span,
-            })
-          }
         _ => ()
       }
       if rop is QuantileOverTime {
@@ -388,7 +554,7 @@ fn validate_metric_expr(
 }
 
 ///|
-/// Statically validate a parsed LogQL query AST (regex syntax, durations, unwrap rules, quantiles).
+/// Statically validate a parsed LogQL query AST (regexes, IP matchers, durations, unwrap rules, quantiles).
 pub fn validate_query(query : @ast.Query) -> Array[@ast.Diagnostic] {
   let diags : Array[@ast.Diagnostic] = []
   match query {
@@ -501,8 +667,28 @@ fn eval_label_filter(
               compare_doubles(parsed, op, rhs)
             }
           }
+        Ip(pat) =>
+          match parse_ip_matcher(pat) {
+            Ok(m) => {
+              let matched = m.matches_ip(actual)
+              match op {
+                Eq => matched
+                Neq => !matched
+                _ => false
+              }
+            }
+            Err(_) => false
+          }
       }
     }
+  }
+}
+
+///|
+fn extract_filter_label_name(expr : @ast.LabelFilterExpr) -> String? {
+  match expr {
+    Compare(name, _, _, _) => Some(name)
+    _ => None
   }
 }
 
@@ -524,6 +710,50 @@ fn eval_unwrap_value(raw : String, conv : @ast.UnwrapConv) -> Double? {
 }
 
 ///|
+fn eval_single_line_filter(stage : @ast.PipelineStage, line : String) -> Bool {
+  match stage {
+    LineFilter(op, pat, _) =>
+      match op {
+        Contains => line.contains(pat)
+        NotContains => !line.contains(pat)
+        Regex =>
+          match @re2.compile_re2(pat) {
+            Ok(re) => re.is_match(line)
+            Err(_) => false
+          }
+        NotRegex =>
+          match @re2.compile_re2(pat) {
+            Ok(re) => !re.is_match(line)
+            Err(_) => false
+          }
+        Pattern => match_pattern_line(line, pat)
+        NotPattern => !match_pattern_line(line, pat)
+      }
+    LineFilterIp(op, pat, _) =>
+      match parse_ip_matcher(pat) {
+        Ok(m) => {
+          let hit = m.matches_line(line)
+          match op {
+            Contains => hit
+            NotContains => !hit
+            _ => false
+          }
+        }
+        Err(_) => false
+      }
+    LineFilterOr(branches, _) => {
+      for b in branches {
+        if eval_single_line_filter(b, line) {
+          return true
+        }
+      }
+      false
+    }
+    _ => true
+  }
+}
+
+///|
 priv struct PipelineOutput {
   ts_ns : Int64
   line : String
@@ -535,35 +765,28 @@ priv struct PipelineOutput {
 fn eval_pipeline_entry(
   entry : LogEntry,
   base_labels : Map[String, String],
+  structured_meta : Map[String, String],
   stages : Array[@ast.PipelineStage],
+  eval_ts : Int64,
 ) -> PipelineOutput? {
   let mut line = entry.line
   let labels = clone_labels(base_labels)
+  // Loki v3: merge Structured Metadata into entry labels after stream selection
+  for mk, mv in structured_meta {
+    labels[mk] = mv
+  }
   let mut unwrapped : Double? = None
 
   for stage in stages {
     match stage {
-      LineFilter(op, pat, _) => {
-        let keep = match op {
-          Contains => line.contains(pat)
-          NotContains => !line.contains(pat)
-          Regex =>
-            match @re2.compile_re2(pat) {
-              Ok(re) => re.is_match(line)
-              Err(_) => false
-            }
-          NotRegex =>
-            match @re2.compile_re2(pat) {
-              Ok(re) => !re.is_match(line)
-              Err(_) => false
-            }
-        }
-        if !keep {
+      LineFilter(_, _, _) | LineFilterIp(_, _, _) | LineFilterOr(_, _) =>
+        if !eval_single_line_filter(stage, line) {
           return None
         }
-      }
       JsonParser(mappings, _) => apply_json_parser(line, mappings, labels)
       LogfmtParser(mappings, _) => apply_logfmt_parser(line, mappings, labels)
+      LogfmtFlagsParser(strict, keep_empty, mappings, _) =>
+        apply_logfmt_parser_opts(line, mappings, strict, keep_empty, labels)
       PatternParser(pat, _) => apply_pattern_parser(line, pat, labels)
       RegexpParser(pat, _) =>
         match @re2.compile_re2(pat) {
@@ -577,17 +800,24 @@ fn eval_pipeline_entry(
             }
           Err(_) => ()
         }
+      Unpack(_) => line = apply_unpack_parser(line, labels)
       LabelFilter(expr, _) =>
         if !eval_label_filter(expr, labels) {
           return None
         }
-      LineFormat(tmpl, _) => line = render_template(tmpl, line, labels)
+      LineFormat(tmpl, _) =>
+        line = render_template_full(tmpl, line, entry.ts_ns, eval_ts, labels)
       LabelFormat(mappings, _) =>
         for m in mappings {
           if m.is_template {
-            labels[m.target] = render_template(m.source, line, labels)
+            labels[m.target] = render_template_full(
+              m.source,
+              line,
+              entry.ts_ns,
+              eval_ts,
+              labels,
+            )
           } else {
-            // Rename label: copy `source` -> `target` and remove `source`
             match labels.get(m.source) {
               Some(v) => {
                 labels[m.target] = v
@@ -603,12 +833,52 @@ fn eval_pipeline_entry(
         for name in names {
           labels.remove(name)
         }
+      DropExpr(items, _) =>
+        for it in items {
+          match it {
+            Name(name) => labels.remove(name)
+            Matcher(expr) =>
+              if eval_label_filter(expr, labels) {
+                match extract_filter_label_name(expr) {
+                  Some(name) => labels.remove(name)
+                  None => ()
+                }
+              }
+          }
+        }
       Keep(names, _) => {
         let kept : Map[String, String] = Map([])
         for name in names {
           match labels.get(name) {
             Some(v) => kept[name] = v
             None => ()
+          }
+        }
+        labels.clear()
+        for k, v in kept {
+          labels[k] = v
+        }
+      }
+      KeepExpr(items, _) => {
+        let kept : Map[String, String] = Map([])
+        for it in items {
+          match it {
+            Name(name) =>
+              match labels.get(name) {
+                Some(v) => kept[name] = v
+                None => ()
+              }
+            Matcher(expr) =>
+              if eval_label_filter(expr, labels) {
+                match extract_filter_label_name(expr) {
+                  Some(name) =>
+                    match labels.get(name) {
+                      Some(v) => kept[name] = v
+                      None => ()
+                    }
+                  None => ()
+                }
+              }
           }
         }
         labels.clear()
@@ -624,15 +894,16 @@ fn eval_pipeline_entry(
               Some(v) => unwrapped = Some(v)
               None => {
                 labels["__error__"] = "unwrap_err"
+                labels["__error_details__"] = "cannot convert `\{raw}`"
                 unwrapped = None
               }
             }
           None => {
             labels["__error__"] = "unwrap_err"
+            labels["__error_details__"] = "missing label `\{lbl}`"
             unwrapped = None
           }
         }
-        // Per Loki spec, the unwrapped label is removed from resulting series labels
         labels.remove(lbl)
       }
     }
@@ -647,13 +918,17 @@ fn Engine::eval_log_query_window(
   min_ts_exclusive : Int64?,
   max_ts_inclusive : Int64?,
   min_ts_inclusive : Int64?,
+  eval_ts : Int64,
 ) -> Array[StreamResult] {
   let buckets : Map[String, (Array[(String, String)], Array[LogEntry])] = Map([])
-  for stream in self.streams {
+  for sidx = 0; sidx < self.streams.length(); sidx = sidx + 1 {
+    let stream = self.streams[sidx]
     if !match_stream_selector(stream.labels, lq.selector) {
       continue
     }
-    for entry in stream.entries {
+    let meta_arr = self.meta_streams[sidx]
+    for eidx = 0; eidx < stream.entries.length(); eidx = eidx + 1 {
+      let entry = stream.entries[eidx]
       match min_ts_exclusive {
         Some(lo) if entry.ts_ns <= lo => continue
         _ => ()
@@ -666,7 +941,14 @@ fn Engine::eval_log_query_window(
         Some(hi) if entry.ts_ns > hi => continue
         _ => ()
       }
-      match eval_pipeline_entry(entry, stream.labels, lq.stages) {
+      match
+        eval_pipeline_entry(
+          entry,
+          stream.labels,
+          meta_arr[eidx],
+          lq.stages,
+          eval_ts,
+        ) {
         Some(out) => {
           let canon = canonical_labels(out.labels)
           let key = format_label_set(canon)
@@ -728,6 +1010,91 @@ fn compute_quantile(phi : Double, values : Array[Double]) -> Double {
 }
 
 ///|
+fn aggregate_numeric_series(
+  op : @ast.RangeAggOp,
+  phi_opt : Double?,
+  vals : Array[Double],
+  range_sec : Double,
+) -> Double {
+  let n = vals.length()
+  match op {
+    CountOverTime => n.to_double()
+    Rate => {
+      let mut sum = 0.0
+      for v in vals {
+        sum = sum + v
+      }
+      sum / range_sec
+    }
+    RateCounter => {
+      let mut total = 0.0
+      for i = 1; i < n; i = i + 1 {
+        if vals[i] >= vals[i - 1] {
+          total = total + (vals[i] - vals[i - 1])
+        } else {
+          total = total + vals[i]
+        }
+      }
+      total / range_sec
+    }
+    SumOverTime => {
+      let mut sum = 0.0
+      for v in vals {
+        sum = sum + v
+      }
+      sum
+    }
+    AvgOverTime => {
+      let mut sum = 0.0
+      for v in vals {
+        sum = sum + v
+      }
+      sum / n.to_double()
+    }
+    MinOverTime => {
+      let mut m = vals[0]
+      for i = 1; i < n; i = i + 1 {
+        if vals[i] < m {
+          m = vals[i]
+        }
+      }
+      m
+    }
+    MaxOverTime => {
+      let mut m = vals[0]
+      for i = 1; i < n; i = i + 1 {
+        if vals[i] > m {
+          m = vals[i]
+        }
+      }
+      m
+    }
+    FirstOverTime => vals[0]
+    LastOverTime => vals[n - 1]
+    StdvarOverTime | StddevOverTime => {
+      let mut sum = 0.0
+      for v in vals {
+        sum = sum + v
+      }
+      let mean = sum / n.to_double()
+      let mut sq = 0.0
+      for v in vals {
+        let d = v - mean
+        sq = sq + d * d
+      }
+      let variance = sq / n.to_double()
+      if op is StddevOverTime {
+        variance.sqrt()
+      } else {
+        variance
+      }
+    }
+    QuantileOverTime => compute_quantile(phi_opt.unwrap_or(0.5), vals)
+    _ => 0.0
+  }
+}
+
+///|
 fn Engine::eval_range_agg(
   self : Engine,
   op : @ast.RangeAggOp,
@@ -735,23 +1102,36 @@ fn Engine::eval_range_agg(
   lq : @ast.LogQuery,
   range_ns : Int64,
   offset_ns : Int64?,
+  at_override : Int64?,
   eval_ts : Int64,
 ) -> Array[MetricSample] {
-  let win_end = eval_ts - offset_ns.unwrap_or(0L)
+  let base_ts = at_override.unwrap_or(eval_ts)
+  let win_end = base_ts - offset_ns.unwrap_or(0L)
   let win_start = win_end - range_ns
   let range_sec = range_ns.to_double() / 1_000_000_000.0
+  let unwrapped = has_unwrap_stage(lq)
 
   let buckets : Map[String, (Array[(String, String)], Array[PipelineOutput])] = Map([],
   )
-  for stream in self.streams {
+  for sidx = 0; sidx < self.streams.length(); sidx = sidx + 1 {
+    let stream = self.streams[sidx]
     if !match_stream_selector(stream.labels, lq.selector) {
       continue
     }
-    for entry in stream.entries {
+    let meta_arr = self.meta_streams[sidx]
+    for eidx = 0; eidx < stream.entries.length(); eidx = eidx + 1 {
+      let entry = stream.entries[eidx]
       if entry.ts_ns <= win_start || entry.ts_ns > win_end {
         continue
       }
-      match eval_pipeline_entry(entry, stream.labels, lq.stages) {
+      match
+        eval_pipeline_entry(
+          entry,
+          stream.labels,
+          meta_arr[eidx],
+          lq.stages,
+          eval_ts,
+        ) {
         Some(out) => {
           let canon = canonical_labels(out.labels)
           let key = format_label_set(canon)
@@ -788,6 +1168,16 @@ fn Engine::eval_range_agg(
   let samples : Array[MetricSample] = []
   for k in keys {
     let (lbls, items) = buckets[k]
+    // Ensure chronological order across merged streams for `first_over_time` / `last_over_time` / `rate_counter`
+    items.sort_by(fn(a, b) {
+      if a.ts_ns < b.ts_ns {
+        -1
+      } else if a.ts_ns > b.ts_ns {
+        1
+      } else {
+        0
+      }
+    })
     match op {
       CountOverTime =>
         samples.push({
@@ -795,7 +1185,7 @@ fn Engine::eval_range_agg(
           ts_ns: eval_ts,
           value: items.length().to_double(),
         })
-      Rate =>
+      Rate if !unwrapped =>
         samples.push({
           labels: lbls,
           ts_ns: eval_ts,
@@ -819,11 +1209,8 @@ fn Engine::eval_range_agg(
           value: total_b / range_sec,
         })
       }
-      SumOverTime
-      | AvgOverTime
-      | MinOverTime
-      | MaxOverTime
-      | QuantileOverTime => {
+      _ => {
+        // Unwrapped range aggregation (including unwrapped `rate`, `rate_counter`, `first_over_time`, etc.)
         let vals : Array[Double] = []
         for item in items {
           match item.unwrapped {
@@ -834,48 +1221,91 @@ fn Engine::eval_range_agg(
         if vals.is_empty() {
           continue
         }
-        let agg_val : Double = match op {
-          SumOverTime => {
-            let mut sum = 0.0
-            for v in vals {
-              sum = sum + v
-            }
-            sum
-          }
-          AvgOverTime => {
-            let mut sum = 0.0
-            for v in vals {
-              sum = sum + v
-            }
-            sum / vals.length().to_double()
-          }
-          MinOverTime => {
-            let mut m = vals[0]
-            for i = 1; i < vals.length(); i = i + 1 {
-              if vals[i] < m {
-                m = vals[i]
-              }
-            }
-            m
-          }
-          MaxOverTime => {
-            let mut m = vals[0]
-            for i = 1; i < vals.length(); i = i + 1 {
-              if vals[i] > m {
-                m = vals[i]
-              }
-            }
-            m
-          }
-          QuantileOverTime => compute_quantile(phi_opt.unwrap_or(0.5), vals)
-          _ => 0.0
-        }
+        let agg_val = aggregate_numeric_series(op, phi_opt, vals, range_sec)
         samples.push({ labels: lbls, ts_ns: eval_ts, value: agg_val, })
       }
-      AbsentOverTime => ()
     }
   }
   samples
+}
+
+///|
+fn Engine::eval_subquery(
+  self : Engine,
+  op : @ast.RangeAggOp,
+  phi_opt : Double?,
+  inner : @ast.MetricExpr,
+  range_ns : Int64,
+  step_ns_opt : Int64?,
+  offset_ns_opt : Int64?,
+  at_ns_opt : Int64?,
+  eval_ts : Int64,
+) -> Array[MetricSample] {
+  let base_ts = at_ns_opt.unwrap_or(eval_ts) - offset_ns_opt.unwrap_or(0L)
+  let step_ns = step_ns_opt.unwrap_or(60_000_000_000L)
+  let win_start = base_ts - range_ns
+  let range_sec = range_ns.to_double() / 1_000_000_000.0
+
+  // Build chronological evaluation timestamps inside `(base_ts - range_ns, base_ts]` stepped by `step_ns`
+  let rev_ts : Array[Int64] = []
+  let mut t = base_ts
+  while t > win_start {
+    rev_ts.push(t)
+    t = t - step_ns
+  }
+  if rev_ts.is_empty() {
+    rev_ts.push(base_ts)
+  }
+  let eval_points : Array[Int64] = []
+  for i = rev_ts.length() - 1; i >= 0; i = i - 1 {
+    eval_points.push(rev_ts[i])
+  }
+
+  let series_map : Map[String, (Array[(String, String)], Array[Double])] = Map([])
+  for pt in eval_points {
+    match self.eval_metric_at(inner, pt) {
+      Vec(samples) =>
+        for s in samples {
+          let key = format_label_set(s.labels)
+          match series_map.get(key) {
+            Some((_, vals)) => vals.push(s.value)
+            None => series_map[key] = (s.labels, [s.value])
+          }
+        }
+      Sc(v, _) => {
+        let key = "{}"
+        match series_map.get(key) {
+          Some((_, vals)) => vals.push(v)
+          None => series_map[key] = ([], [v])
+        }
+      }
+    }
+  }
+
+  if op is AbsentOverTime {
+    if series_map.is_empty() {
+      return [{ labels: [], ts_ns: eval_ts, value: 1.0, }]
+    } else {
+      return []
+    }
+  }
+
+  let keys : Array[String] = []
+  for k, _ in series_map {
+    keys.push(k)
+  }
+  keys.sort_by(lex_compare_string)
+
+  let out : Array[MetricSample] = []
+  for k in keys {
+    let (lbls, vals) = series_map[k]
+    if vals.is_empty() {
+      continue
+    }
+    let val = aggregate_numeric_series(op, phi_opt, vals, range_sec)
+    out.push({ labels: lbls, ts_ns: eval_ts, value: val, })
+  }
+  out
 }
 
 ///|
@@ -938,14 +1368,15 @@ fn eval_vector_agg(
   }
   gkeys.sort_by(lex_compare_string)
 
-  if op is Topk || op is Bottomk {
+  if op is Topk || op is Bottomk || op is ApproxTopk {
     let k_limit = k_opt.unwrap_or(1)
+    let descending = op is Topk || op is ApproxTopk
     let out : Array[MetricSample] = []
     for gk in gkeys {
       let (_, grp_samples) = groups[gk]
       let sorted = grp_samples.copy()
       sorted.sort_by(fn(a, b) {
-        let cmp = if op is Topk {
+        let cmp = if descending {
           if a.value > b.value {
             -1
           } else if a.value < b.value {
@@ -1037,7 +1468,7 @@ fn eval_vector_agg(
           variance
         }
       }
-      Topk | Bottomk => 0.0
+      Topk | Bottomk | ApproxTopk => 0.0
     }
     out.push({ labels: glbls, ts_ns: eval_ts, value: val, })
   }
@@ -1079,13 +1510,110 @@ fn eval_cmp_binop(op : @ast.MetricBinOp, a : Double, b : Double) -> Bool {
 }
 
 ///|
+fn matching_signature(
+  labels : Array[(String, String)],
+  vm_opt : @ast.VectorMatching?,
+) -> Array[(String, String)] {
+  match vm_opt {
+    None => labels
+    Some(vm) => {
+      let out : Array[(String, String)] = []
+      for p in labels {
+        let inc = if vm.on {
+          vm.labels.contains(p.0)
+        } else {
+          !vm.labels.contains(p.0)
+        }
+        if inc {
+          out.push(p)
+        }
+      }
+      out
+    }
+  }
+}
+
+///|
+fn merge_group_labels(
+  base : Array[(String, String)],
+  other : Array[(String, String)],
+  include_names : Array[String],
+) -> Array[(String, String)] {
+  let m : Map[String, String] = Map([])
+  for p in base {
+    m[p.0] = p.1
+  }
+  for name in include_names {
+    for p in other {
+      if p.0 == name {
+        m[p.0] = p.1
+      }
+    }
+  }
+  canonical_labels(m)
+}
+
+///|
 fn eval_binary_metric(
   op : @ast.MetricBinOp,
   bool_mod : Bool,
+  vm_opt : @ast.VectorMatching?,
   lhs : MetricVal,
   rhs : MetricVal,
   eval_ts : Int64,
 ) -> MetricVal {
+  // Handle logical set operations (`and`, `or`, `unless`)
+  match op {
+    And | Or | Unless => {
+      let lv : Array[MetricSample] = match lhs {
+        Vec(arr) => arr
+        Sc(v, ts) => [{ labels: [], ts_ns: ts, value: v, }]
+      }
+      let rv : Array[MetricSample] = match rhs {
+        Vec(arr) => arr
+        Sc(v, ts) => [{ labels: [], ts_ns: ts, value: v, }]
+      }
+      let rkeys : Map[String, Bool] = Map([])
+      for rs in rv {
+        rkeys[format_label_set(matching_signature(rs.labels, vm_opt))] = true
+      }
+      let out : Array[MetricSample] = []
+      match op {
+        And =>
+          for ls in lv {
+            let k = format_label_set(matching_signature(ls.labels, vm_opt))
+            if rkeys.get(k) is Some(true) {
+              out.push({ labels: ls.labels, ts_ns: eval_ts, value: ls.value, })
+            }
+          }
+        Unless =>
+          for ls in lv {
+            let k = format_label_set(matching_signature(ls.labels, vm_opt))
+            if !(rkeys.get(k) is Some(true)) {
+              out.push({ labels: ls.labels, ts_ns: eval_ts, value: ls.value, })
+            }
+          }
+        Or => {
+          let lkeys : Map[String, Bool] = Map([])
+          for ls in lv {
+            let k = format_label_set(matching_signature(ls.labels, vm_opt))
+            lkeys[k] = true
+            out.push({ labels: ls.labels, ts_ns: eval_ts, value: ls.value, })
+          }
+          for rs in rv {
+            let k = format_label_set(matching_signature(rs.labels, vm_opt))
+            if !(lkeys.get(k) is Some(true)) {
+              out.push({ labels: rs.labels, ts_ns: eval_ts, value: rs.value, })
+            }
+          }
+        }
+        _ => ()
+      }
+      return Vec(out)
+    }
+    _ => ()
+  }
+
   let is_cmp = is_cmp_binop(op)
   match (lhs, rhs) {
     (Sc(a, _), Sc(b, _)) =>
@@ -1151,64 +1679,173 @@ fn eval_binary_metric(
       Vec(out)
     }
     (Vec(lv), Vec(rv)) => {
-      // Broadcast empty-label singleton vector (e.g. `sum by (service) (err) / sum(total)`)
-      if rv.length() == 1 &&
-        rv[0].labels.is_empty() &&
-        !(lv.length() == 1 && lv[0].labels.is_empty()) {
-        return eval_binary_metric(
-          op,
-          bool_mod,
-          Vec(lv),
-          Sc(rv[0].value, eval_ts),
-          eval_ts,
-        )
-      }
-      if lv.length() == 1 &&
-        lv[0].labels.is_empty() &&
-        !(rv.length() == 1 && rv[0].labels.is_empty()) {
-        return eval_binary_metric(
-          op,
-          bool_mod,
-          Sc(lv[0].value, eval_ts),
-          Vec(rv),
-          eval_ts,
-        )
-      }
-      let rmap : Map[String, MetricSample] = Map([])
-      for rs in rv {
-        rmap[format_label_set(rs.labels)] = rs
-      }
-      let out : Array[MetricSample] = []
-      for ls in lv {
-        let key = format_label_set(ls.labels)
-        match rmap.get(key) {
-          Some(rs) =>
-            if is_cmp {
-              let ok = eval_cmp_binop(op, ls.value, rs.value)
-              if bool_mod {
-                out.push({
-                  labels: ls.labels,
-                  ts_ns: eval_ts,
-                  value: if ok {
-                    1.0
-                  } else {
-                    0.0
-                  },
-                })
-              } else if ok {
-                out.push({ labels: ls.labels, ts_ns: eval_ts, value: ls.value, })
-              }
-            } else {
-              out.push({
-                labels: ls.labels,
-                ts_ns: eval_ts,
-                value: eval_arith_binop(op, ls.value, rs.value),
-              })
-            }
-          None => ()
+      // Broadcast empty-label singleton vector when no explicit `on`/`ignoring` clause is specified
+      if vm_opt is None {
+        if rv.length() == 1 &&
+          rv[0].labels.is_empty() &&
+          !(lv.length() == 1 && lv[0].labels.is_empty()) {
+          return eval_binary_metric(
+            op,
+            bool_mod,
+            None,
+            Vec(lv),
+            Sc(rv[0].value, eval_ts),
+            eval_ts,
+          )
+        }
+        if lv.length() == 1 &&
+          lv[0].labels.is_empty() &&
+          !(rv.length() == 1 && rv[0].labels.is_empty()) {
+          return eval_binary_metric(
+            op,
+            bool_mod,
+            None,
+            Sc(lv[0].value, eval_ts),
+            Vec(rv),
+            eval_ts,
+          )
         }
       }
-      Vec(out)
+
+      let card : @ast.MatchCard = match vm_opt {
+        Some(vm) => vm.card
+        None => OneToOne
+      }
+
+      match card {
+        OneToMany(extra) => {
+          // group_right: many rhs samples match one lhs sample
+          let lmap : Map[String, MetricSample] = Map([])
+          for ls in lv {
+            lmap[format_label_set(matching_signature(ls.labels, vm_opt))] = ls
+          }
+          let out : Array[MetricSample] = []
+          for rs in rv {
+            let key = format_label_set(matching_signature(rs.labels, vm_opt))
+            match lmap.get(key) {
+              Some(ls) => {
+                let res_lbls = merge_group_labels(rs.labels, ls.labels, extra)
+                if is_cmp {
+                  let ok = eval_cmp_binop(op, ls.value, rs.value)
+                  if bool_mod {
+                    out.push({
+                      labels: res_lbls,
+                      ts_ns: eval_ts,
+                      value: if ok {
+                        1.0
+                      } else {
+                        0.0
+                      },
+                    })
+                  } else if ok {
+                    out.push({
+                      labels: res_lbls,
+                      ts_ns: eval_ts,
+                      value: ls.value,
+                    })
+                  }
+                } else {
+                  out.push({
+                    labels: res_lbls,
+                    ts_ns: eval_ts,
+                    value: eval_arith_binop(op, ls.value, rs.value),
+                  })
+                }
+              }
+              None => ()
+            }
+          }
+          Vec(out)
+        }
+        ManyToOne(extra) => {
+          // group_left: many lhs samples match one rhs sample
+          let rmap : Map[String, MetricSample] = Map([])
+          for rs in rv {
+            rmap[format_label_set(matching_signature(rs.labels, vm_opt))] = rs
+          }
+          let out : Array[MetricSample] = []
+          for ls in lv {
+            let key = format_label_set(matching_signature(ls.labels, vm_opt))
+            match rmap.get(key) {
+              Some(rs) => {
+                let res_lbls = merge_group_labels(ls.labels, rs.labels, extra)
+                if is_cmp {
+                  let ok = eval_cmp_binop(op, ls.value, rs.value)
+                  if bool_mod {
+                    out.push({
+                      labels: res_lbls,
+                      ts_ns: eval_ts,
+                      value: if ok {
+                        1.0
+                      } else {
+                        0.0
+                      },
+                    })
+                  } else if ok {
+                    out.push({
+                      labels: res_lbls,
+                      ts_ns: eval_ts,
+                      value: ls.value,
+                    })
+                  }
+                } else {
+                  out.push({
+                    labels: res_lbls,
+                    ts_ns: eval_ts,
+                    value: eval_arith_binop(op, ls.value, rs.value),
+                  })
+                }
+              }
+              None => ()
+            }
+          }
+          Vec(out)
+        }
+        OneToOne => {
+          let rmap : Map[String, MetricSample] = Map([])
+          for rs in rv {
+            rmap[format_label_set(matching_signature(rs.labels, vm_opt))] = rs
+          }
+          let out : Array[MetricSample] = []
+          for ls in lv {
+            let sig = matching_signature(ls.labels, vm_opt)
+            let key = format_label_set(sig)
+            match rmap.get(key) {
+              Some(rs) => {
+                let res_lbls = if vm_opt is Some(_) { sig } else { ls.labels }
+                if is_cmp {
+                  let ok = eval_cmp_binop(op, ls.value, rs.value)
+                  if bool_mod {
+                    out.push({
+                      labels: res_lbls,
+                      ts_ns: eval_ts,
+                      value: if ok {
+                        1.0
+                      } else {
+                        0.0
+                      },
+                    })
+                  } else if ok {
+                    out.push({
+                      labels: res_lbls,
+                      ts_ns: eval_ts,
+                      value: ls.value,
+                    })
+                  }
+                } else {
+                  out.push({
+                    labels: res_lbls,
+                    ts_ns: eval_ts,
+                    value: eval_arith_binop(op, ls.value, rs.value),
+                  })
+                }
+              }
+              None => ()
+            }
+          }
+          Vec(out)
+        }
+      }
     }
   }
 }
@@ -1233,7 +1870,27 @@ fn Engine::eval_metric_at(
         }
       }
     RangeAgg(op, phi_opt, lq, range_ns, offset_ns, _) =>
-      Vec(self.eval_range_agg(op, phi_opt, lq, range_ns, offset_ns, eval_ts))
+      Vec(
+        self.eval_range_agg(op, phi_opt, lq, range_ns, offset_ns, None, eval_ts),
+      )
+    RangeAggAt(op, phi_opt, lq, range_ns, offset_ns, at_ns, _) =>
+      Vec(
+        self.eval_range_agg(
+          op,
+          phi_opt,
+          lq,
+          range_ns,
+          offset_ns,
+          Some(at_ns),
+          eval_ts,
+        ),
+      )
+    Subquery(op, phi_opt, inner, range_ns, step_ns, offset_ns, at_ns, _) =>
+      Vec(
+        self.eval_subquery(
+          op, phi_opt, inner, range_ns, step_ns, offset_ns, at_ns, eval_ts,
+        ),
+      )
     VectorAgg(op, k_opt, grouping, inner, _) => {
       let iv = self.eval_metric_at(inner, eval_ts)
       Vec(eval_vector_agg(op, k_opt, grouping, iv, eval_ts))
@@ -1241,15 +1898,90 @@ fn Engine::eval_metric_at(
     Binary(op, bool_mod, lhs, rhs, _) => {
       let lv = self.eval_metric_at(lhs, eval_ts)
       let rv = self.eval_metric_at(rhs, eval_ts)
-      eval_binary_metric(op, bool_mod, lv, rv, eval_ts)
+      eval_binary_metric(op, bool_mod, None, lv, rv, eval_ts)
+    }
+    BinaryMatch(op, bool_mod, vm, lhs, rhs, _) => {
+      let lv = self.eval_metric_at(lhs, eval_ts)
+      let rv = self.eval_metric_at(rhs, eval_ts)
+      eval_binary_metric(op, bool_mod, Some(vm), lv, rv, eval_ts)
+    }
+    LabelReplace(inner, dst, repl, src, regex, _) => {
+      let samples : Array[MetricSample] = match
+        self.eval_metric_at(inner, eval_ts) {
+        Vec(arr) => arr
+        Sc(v, ts) => [{ labels: [], ts_ns: ts, value: v, }]
+      }
+      let compiled = match @re2.compile_re2_full(regex) {
+        Ok(re) => re
+        Err(_) => return Vec(samples)
+      }
+      let out : Array[MetricSample] = []
+      for s in samples {
+        let lbl_map : Map[String, String] = Map([])
+        for p in s.labels {
+          lbl_map[p.0] = p.1
+        }
+        let src_val = lbl_map.get(src).unwrap_or("")
+        match compiled.expand_match(src_val, repl) {
+          Some(new_val) =>
+            if new_val.is_empty() {
+              lbl_map.remove(dst)
+            } else {
+              lbl_map[dst] = new_val
+            }
+          None => ()
+        }
+        out.push({
+          labels: canonical_labels(lbl_map),
+          ts_ns: s.ts_ns,
+          value: s.value,
+        })
+      }
+      Vec(out)
+    }
+    VectorFn(inner, _) =>
+      match self.eval_metric_at(inner, eval_ts) {
+        Sc(v, ts) => Vec([{ labels: [], ts_ns: ts, value: v, }])
+        Vec(arr) => Vec(arr)
+      }
+    Sort(inner, desc, _) => {
+      let samples : Array[MetricSample] = match
+        self.eval_metric_at(inner, eval_ts) {
+        Vec(arr) => arr.copy()
+        Sc(v, ts) => [{ labels: [], ts_ns: ts, value: v, }]
+      }
+      samples.sort_by(fn(a, b) {
+        let cmp = if desc {
+          if a.value > b.value {
+            -1
+          } else if a.value < b.value {
+            1
+          } else {
+            0
+          }
+        } else if a.value < b.value {
+          -1
+        } else if a.value > b.value {
+          1
+        } else {
+          0
+        }
+        if cmp != 0 {
+          cmp
+        } else {
+          lex_compare_string(
+            format_label_set(a.labels),
+            format_label_set(b.labels),
+          )
+        }
+      })
+      Vec(samples)
     }
   }
 }
 
 ///|
 /// Execute an instant LogQL query (log pipeline or metric query) against loaded streams.
-/// If `at_ns` is omitted, metric queries default to the latest log timestamp loaded in the engine,
-/// and log pipeline queries evaluate over all loaded entries.
 pub fn Engine::query(
   self : Engine,
   logql : String,
@@ -1264,13 +1996,13 @@ pub fn Engine::query(
   if !vdiags.is_empty() {
     return { result: None, diagnostics: vdiags, }
   }
+  let eval_ts = at_ns.unwrap_or(self.max_ts_ns())
   match q {
     Log(lq) => {
-      let streams = self.eval_log_query_window(lq, None, at_ns, None)
+      let streams = self.eval_log_query_window(lq, None, at_ns, None, eval_ts)
       { result: Some(Streams(streams)), diagnostics: [], }
     }
     Metric(me) => {
-      let eval_ts = at_ns.unwrap_or(self.max_ts_ns())
       let res : QueryResult = match self.eval_metric_at(me, eval_ts) {
         Vec(samples) => Vector(samples)
         Sc(v, ts) => Scalar(v, ts)
@@ -1282,7 +2014,6 @@ pub fn Engine::query(
 
 ///|
 /// Execute a LogQL range query over `[start_ns, end_ns]` with step `step_ns`.
-/// Log queries return `Streams` within `[start_ns, end_ns]`; metric queries return a `Matrix`.
 pub fn Engine::query_range(
   self : Engine,
   logql : String,
@@ -1330,6 +2061,7 @@ pub fn Engine::query_range(
         None,
         Some(end_ns),
         Some(start_ns),
+        end_ns,
       )
       { result: Some(Streams(streams)), diagnostics: [], }
     }

@@ -147,6 +147,7 @@ pub fn apply_json_parser(
   let parsed : Json = @json.parse(line) catch {
     _ => {
       labels["__error__"] = "JSONParserErr"
+      labels["__error_details__"] = "invalid JSON syntax"
       return
     }
   }
@@ -166,15 +167,67 @@ pub fn apply_json_parser(
           }
         }
       }
-    _ => labels["__error__"] = "JSONParserErr"
+    _ => {
+      labels["__error__"] = "JSONParserErr"
+      labels["__error_details__"] = "expected JSON object"
+    }
   }
 }
 
 ///|
-/// Execute the `| logfmt` LogQL pipeline stage against a log line.
-pub fn apply_logfmt_parser(
+/// Execute the `| unpack` LogQL pipeline stage (extracts packed JSON labels and replaces line with `_entry`).
+pub fn apply_unpack_parser(
+  line : String,
+  labels : Map[String, String],
+) -> String {
+  let parsed : Json = @json.parse(line) catch {
+    _ => {
+      labels["__error__"] = "UnpackParserErr"
+      labels["__error_details__"] = "invalid JSON syntax"
+      return line
+    }
+  }
+  match parsed {
+    Object(obj) =>
+      match obj.get("_entry") {
+        Some(String(entry_line)) => {
+          for k, v in obj {
+            if k != "_entry" {
+              match v {
+                Object(sub) =>
+                  flatten_json_object(sub, sanitize_label_name(k), labels)
+                Array(_) | Null => ()
+                _ =>
+                  match json_scalar_to_string(v) {
+                    Some(s) => labels[sanitize_label_name(k)] = s
+                    None => ()
+                  }
+              }
+            }
+          }
+          entry_line
+        }
+        _ => {
+          labels["__error__"] = "UnpackParserErr"
+          labels["__error_details__"] = "missing string `_entry` field"
+          line
+        }
+      }
+    _ => {
+      labels["__error__"] = "UnpackParserErr"
+      labels["__error_details__"] = "expected JSON object"
+      line
+    }
+  }
+}
+
+///|
+/// Execute the `| logfmt` stage with optional `--strict` and `--keep-empty` flags.
+pub fn apply_logfmt_parser_opts(
   line : String,
   mappings : Array[@ast.LabelMapping],
+  strict : Bool,
+  keep_empty : Bool,
   labels : Map[String, String],
 ) -> Unit {
   let chars : Array[Char] = []
@@ -209,6 +262,7 @@ pub fn apply_logfmt_parser(
           chars[i] != '\n' {
       if chars[i] == '"' {
         labels["__error__"] = "LogfmtParserErr"
+        labels["__error_details__"] = "unexpected quote in key"
         return
       }
       key_buf.write_char(chars[i])
@@ -217,6 +271,12 @@ pub fn apply_logfmt_parser(
     let key = key_buf.to_string()
     if key.is_empty() {
       labels["__error__"] = "LogfmtParserErr"
+      labels["__error_details__"] = "empty key"
+      return
+    }
+    if strict && extracted.get(key) is Some(_) {
+      labels["__error__"] = "LogfmtParserErr"
+      labels["__error_details__"] = "duplicate key in strict mode"
       return
     }
     if i < n && chars[i] == '=' {
@@ -252,9 +312,13 @@ pub fn apply_logfmt_parser(
         }
         if !closed {
           labels["__error__"] = "LogfmtParserErr"
+          labels["__error_details__"] = "unterminated quoted value"
           return
         }
-        extracted[key] = val_buf.to_string()
+        let v = val_buf.to_string()
+        if !v.is_empty() || keep_empty {
+          extracted[key] = v
+        }
       } else {
         let val_buf = StringBuilder()
         while i < n &&
@@ -265,8 +329,15 @@ pub fn apply_logfmt_parser(
           val_buf.write_char(chars[i])
           i = i + 1
         }
-        extracted[key] = val_buf.to_string()
+        let v = val_buf.to_string()
+        if !v.is_empty() || keep_empty {
+          extracted[key] = v
+        }
       }
+    } else if strict {
+      labels["__error__"] = "LogfmtParserErr"
+      labels["__error_details__"] = "bare key without `=` in strict mode"
+      return
     } else {
       // Bare logfmt flag key without `=`
       extracted[key] = "true"
@@ -285,6 +356,16 @@ pub fn apply_logfmt_parser(
       }
     }
   }
+}
+
+///|
+/// Execute the `| logfmt` LogQL pipeline stage against a log line.
+pub fn apply_logfmt_parser(
+  line : String,
+  mappings : Array[@ast.LabelMapping],
+  labels : Map[String, String],
+) -> Unit {
+  apply_logfmt_parser_opts(line, mappings, false, false, labels)
 }
 
 ///|
@@ -512,54 +593,31 @@ fn trim_ascii(s : String) -> String {
 }
 
 ///|
-fn eval_template_expr(
-  expr : String,
-  line : String,
-  labels : Map[String, String],
-) -> String {
-  // Support `{{ .label }}`, `{{ .__line__ }}`, and optional pipe modifiers `| upper`, `| lower`, `| trim`
-  let chars : Array[Char] = []
-  for ch in expr {
-    chars.push(ch)
+/// Match a raw log line against a Loki v3 pattern line filter (`|>` / `!>`),
+/// where `<_>` matches any substring between literal fragments in order.
+pub fn match_pattern_line(line : String, pattern : String) -> Bool {
+  let parts = compile_pattern(pattern)
+  if parts.is_empty() {
+    return true
   }
-  let segments : Array[String] = []
-  let seg_buf = StringBuilder()
-  for ch in chars {
-    if ch == '|' {
-      segments.push(trim_ascii(seg_buf.to_string()))
-      seg_buf.reset()
-    } else {
-      seg_buf.write_char(ch)
-    }
+  let line_chars : Array[Char] = []
+  for ch in line {
+    line_chars.push(ch)
   }
-  segments.push(trim_ascii(seg_buf.to_string()))
-  if segments.is_empty() {
-    return ""
-  }
-  let first = segments[0]
-  let mut val = if first == ".__line__" || first == "__line__" {
-    line
-  } else {
-    let key = if first.has_prefix(".") {
-      let kc : Array[Char] = []
-      for ch in first {
-        kc.push(ch)
+  let mut pos = 0
+  for part in parts {
+    match part {
+      Lit(lit_chars) => {
+        let found = chars_find_from(line_chars, pos, lit_chars)
+        if found < 0 {
+          return false
+        }
+        pos = found + lit_chars.length()
       }
-      chars_slice_to_string(kc, 1, kc.length())
-    } else {
-      first
-    }
-    labels.get(key).unwrap_or("")
-  }
-  for idx = 1; idx < segments.length(); idx = idx + 1 {
-    match segments[idx] {
-      "upper" | "ToUpper" => val = val.to_upper()
-      "lower" | "ToLower" => val = val.to_lower()
-      "trim" | "trimSpace" => val = trim_ascii(val)
-      _ => ()
+      Cap(_) => ()
     }
   }
-  val
+  true
 }
 
 ///|
@@ -569,33 +627,5 @@ pub fn render_template(
   line : String,
   labels : Map[String, String],
 ) -> String {
-  let chars : Array[Char] = []
-  for ch in tmpl {
-    chars.push(ch)
-  }
-  let n = chars.length()
-  let buf = StringBuilder()
-  let mut i = 0
-  while i < n {
-    if chars[i] == '{' && i + 1 < n && chars[i + 1] == '{' {
-      let mut j = i + 2
-      let mut found = -1
-      while j + 1 < n {
-        if chars[j] == '}' && chars[j + 1] == '}' {
-          found = j
-          break
-        }
-        j = j + 1
-      }
-      if found >= 0 {
-        let expr = chars_slice_to_string(chars, i + 2, found)
-        buf.write_string(eval_template_expr(expr, line, labels))
-        i = found + 2
-        continue
-      }
-    }
-    buf.write_char(chars[i])
-    i = i + 1
-  }
-  buf.to_string()
+  render_template_full(tmpl, line, 0L, 0L, labels)
 }

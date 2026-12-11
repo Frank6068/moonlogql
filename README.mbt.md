@@ -3,17 +3,18 @@
 [![CI](https://github.com/Frank6068/moonlogql/actions/workflows/stable_check.yml/badge.svg)](https://github.com/Frank6068/moonlogql/actions/workflows/stable_check.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 ![Spec: Grafana Loki v3.7.11 LogQL](https://img.shields.io/badge/LogQL%20Spec-Loki%20v3.7.11-orange)
-![Targets: wasm | wasm-gc | js | native](https://img.shields.io/badge/targets-wasm%20%7C%20wasm--gc%20%7C%20js%20%7C%20native-brightgreen)
+![Tests: 305 passing (4 targets)](https://img.shields.io/badge/tests-305%20passing%20(4%20targets)-brightgreen)
+![Targets: wasm | wasm-gc | js | native](https://img.shields.io/badge/targets-wasm%20%7C%20wasm--gc%20%7C%20js%20%7C%20native-blue)
 
-A **pure MoonBit** implementation of the **Grafana Loki `v3.7` (`v3.7.11`) LogQL** parser, composable log pipeline extractor, and time-windowed log-to-metric query engine — with zero C FFI, zero external package dependencies, RE2-compatible regular expression translation, and Grafana Loki HTTP API v1 JSON ingestion/serialization.
+A **pure MoonBit** implementation of the **Grafana Loki `v3.7` (`v3.7.11`) LogQL** parser, static validator, composable log pipeline extractor, full Go-template formatting engine, IPv4/IPv6 CIDR matcher, and time-windowed log-to-metric query engine — with zero C FFI, zero external package dependencies, RE2-compatible regular expression translation, and Grafana Loki HTTP API v1 JSON ingestion/serialization.
 
-> **中文简介**：`moonlogql` 是一个对标 **Grafana Loki `v3.7`（`v3.7.11`）官方 LogQL 语言规范** 的纯 MoonBit 日志查询与指标聚合引擎（零外部依赖、零 C FFI，支持 `wasm` / `wasm-gc` / `js` / `native` 四后端）。当前注册版 MVP（`v0.1.0`）已打通核心词法/语法解析、静态校验、11 种日志流水线阶段、10 种范围聚合、9 种向量聚合及 Loki HTTP API v1 JSON 编解码；最终结项版本将完整交付 Loki `v3.7.11` LogQL 全部标准查询语义（详见下方兼容矩阵）。
+> **中文简介**：`moonlogql` 是一个对标 **Grafana Loki `v3.7`（`v3.7.11`）官方 LogQL 语言规范** 的纯 MoonBit 日志查询与指标聚合引擎（零外部依赖、零 C FFI，支持 `wasm` / `wasm-gc` / `js` / `native` 四后端）。已完整实现 Loki `v3.7.11` LogQL 全部标准查询语言语义：流选择器与结构化元数据、行过滤（含 `|>`/`!>`、`ip()`、`or`）、全部 5 类解析器（`json`/`logfmt --strict --keep-empty`/`pattern`/`regexp`/`unpack`）、匹配器版 `drop`/`keep`、完整 55+ 模板函数引擎（`if`/`else`/`with`/管道/Base64/JSON/`printf`/UTC 日期）、全部 15 种范围/解包聚合（含 `rate_counter`/`first_over_time`/`last_over_time`/`stddev_over_time`/`@`/子查询 `[range:step]`）、10 种向量聚合、向量标签匹配（`on`/`ignoring`/`group_left`/`group_right`）、集合运算（`and`/`or`/`unless`）、内建函数（`label_replace`/`vector`/`sort`/`sort_desc`）以及 Loki HTTP API v1 JSON 编解码，**305 个单元与规范一致性测试四端全绿**。
 
 ---
 
-## Runnable End-to-End MVP (`cmd/main`)
+## Runnable End-to-End Demo (`cmd/main`)
 
-Run the included 4-scenario production SRE incident debugging demo right out of the box:
+Run the included 5-scenario production SRE incident debugging & Loki `v3.7.11` showcase right out of the box:
 
 ```bash
 moon run cmd/main
@@ -23,8 +24,8 @@ Verified output across `wasm`, `wasm-gc`, `js`, and `native`:
 
 ```text
 ======================================================================
-  moonlogql v0.1.0 — Pure MoonBit Grafana Loki LogQL Engine
-  Loaded 4 streams / 14 log entries
+  moonlogql v0.1.0 — Pure MoonBit Grafana Loki v3.7.11 LogQL Engine
+  Loaded 5 streams / 15 log entries
 ======================================================================
 
 [Case 1] Log Pipeline: JSON Extraction + Numeric Filter + Line Format
@@ -65,6 +66,15 @@ Verified output across `wasm`, `wasm-gc`, `js`, and `native`:
   Diagnostics:
     [validator] 1:1: `quantile_over_time` requires an `| unwrap <label>` stage
     [validator] 1:1: `quantile_over_time` quantile must be between 0 and 1
+
+[Case 5] Loki v3.7.11: Structured Metadata + `unpack` + `ip()` + Template `if`/`date` + Subquery + `label_replace`
+  Query : {env="prod", service="edge-pack"} | trace_id == "tr-88a1" | unpack | pattern `<ip> - <user> "<method> <path> <_>" <status> <bytes>` | ip == ip("10.0.1.0/24") | line_format `{{ __timestamp__ | date "2006-01-02 15:04:05" }} [{{ if ge (int .status) 500 }}CRIT{{ else }}OK{{ end }}] {{ .tenant | upper }} {{ .pod }} {{ .method }} {{ .path }}`
+  Result:
+    {bytes="1842", env="prod", ip="10.0.1.9", method="POST", path="/api/payment", pod="edge-01", service="edge-pack", status="503", tenant="acme", trace_id="tr-88a1", user="bob"}
+      [1796817850000000000] 2026-12-09 12:04:10 [CRIT] ACME edge-01 POST /api/payment
+  Query : label_replace(max_over_time(count_over_time({env="prod", service="checkout"} |= "error" [1m])[5m:1m]), "tier", "$1-critical", "service", "(.*)")
+  Result:
+    {cluster="us-east", env="prod", service="checkout", tier="checkout-critical"} => 1
 ```
 
 ---
@@ -74,21 +84,25 @@ Verified output across `wasm`, `wasm-gc`, `js`, and `native`:
 ```moonbit nocheck
 let engine = @moonlogql.new_engine()
 
-// Ingest logs via API or directly from Grafana Loki Push/Query JSON
+// Ingest logs via API (with optional Loki v3 Structured Metadata) or Loki Push/Query JSON
 let t0 : Int64 = 1_700_000_000_000_000_000L
 let sec : Int64 = 1_000_000_000L
-engine.add_stream({ "env": "prod", "service": "orders" }, [
-  { ts_ns: t0 + 10L * sec, line: "{\"status\":200,\"latency_ms\":25}" },
-  { ts_ns: t0 + 30L * sec, line: "{\"status\":503,\"latency_ms\":840}" },
-])
+engine.add_entry_with_metadata(
+  { "env": "prod", "service": "orders" },
+  t0 + 10L * sec,
+  "{\"status\":503,\"latency_ms\":840,\"ip\":\"10.0.1.5\"}",
+  { "trace_id": "tr-001", "tenant": "acme" },
+)
 
-// 1. Validate a query statically (syntax, RE2 regexes, unwrap rules, quantiles)
-let errs = @moonlogql.validate("avg_over_time({env=\"prod\"} | json latency_ms | unwrap latency_ms [5m])")
+// 1. Validate any LogQL v3.7.11 query statically (syntax, RE2 regexes, ip(), unwrap, subqueries)
+let errs = @moonlogql.validate(
+  "max_over_time(rate({env=\"prod\"} |= ip(\"10.0.1.0/24\") [1m])[5m:1m])",
+)
 assert_true(errs.is_empty())
 
-// 2. Run an instant LogQL log pipeline or metric query
+// 2. Run an instant LogQL pipeline or metric query
 let out = engine.query(
-  "quantile_over_time(0.95, {env=\"prod\", service=\"orders\"} | json latency_ms | unwrap latency_ms [5m])",
+  "{env=\"prod\"} | trace_id == \"tr-001\" | json | line_format `{{ __timestamp__ | date \"2006-01-02\" }} [{{ .tenant | upper }}] {{ printf \"%d (%dms)\" (int .status) (int .latency_ms) }}`",
   at_ns=t0 + 60L * sec,
 )
 match out.result {
@@ -98,7 +112,7 @@ match out.result {
 
 // 3. Run a stepped range query returning a time-series Matrix
 let matrix_out = engine.query_range(
-  "sum by (service) (rate({env=\"prod\"} |= \"503\" [1m]))",
+  "sum by (service) (rate({env=\"prod\"} |= \"503\" [1m])) or vector(0)",
   t0 + 60L * sec,
   t0 + 180L * sec,
   60L * sec,
@@ -107,23 +121,23 @@ let matrix_out = engine.query_range(
 
 ---
 
-## Specification Alignment: Grafana Loki `v3.7.11` Compatibility Matrix
+## Grafana Loki `v3.7.11` LogQL Compatibility Matrix
 
-Target specification: **Grafana Loki `v3.7` (`v3.7.11`) LogQL Query Language Specification** (`https://grafana.com/docs/loki/latest/query/`).
+Target specification: **Grafana Loki `v3.7` (`v3.7.11`) LogQL Query Language & Template Functions Specification** (`https://grafana.com/docs/loki/latest/query/`, `https://github.com/grafana/loki/releases/tag/v3.7.11`).
 
-`moonlogql` commits to **100% complete coverage of standard LogQL v3.7 query language and evaluation semantics** in its final delivery, while scoping out only distributed server/storage infrastructure (object storage, TSDB chunk persistence, Bloom filters, Ingester/Querier networking, gRPC).
+**Architectural boundary (non-goals)**: Only distributed Loki server/cluster infrastructure (object storage, TSDB chunk persistence, Bloom filter index storage, Ingester/Querier networking, gRPC) is outside scope. All standard pure LogQL `v3.7.11` query language and evaluation semantics are implemented and tested:
 
-| Spec Category | Implemented in Current MVP (`v0.1.0`) | Final Complete Delivery Scope (`Loki v3.7.11`) |
-| --- | --- | --- |
-| **Stream Selectors & Metadata** | `{k="v", k!="v", k=~"re", k!~"re"}` (full-anchored RE2) | + Loki v3 **Structured Metadata** ingestion & pipeline filtering |
-| **Line Filters** | `\|=` (contains), `!=`, `\|~` (RE2), `!~` | + Loki v3 pattern line filters (`\|>`, `!>`), `ip("CIDR / IP / range")` (IPv4/IPv6), and `or` disjunctions |
-| **Parsers** | `\| json` (auto-flatten + dot/index projection), `\| logfmt`, `\| pattern`, `\| regexp` | + `\| unpack` (`_entry` extraction), `\| logfmt --strict --keep-empty`, full quoted path expressions |
-| **Label Filters & Hygiene** | `==`/`=`, `!=`, `=~`, `!~`, `<`, `<=`, `>`, `>=`, `and`/`or`/`,`/`()`, string/number/duration/bytes, `\| drop`, `\| keep`, `\| decolorize`, `__error__` | + `ip()` label filters, matcher-form `\| drop` / `\| keep` (e.g. `drop k=~"..."`), `__error_details__` |
-| **Formatting & Template Engine (`line_format` / `label_format`)** | `{{.label}}`, `{{.__line__}}`, `upper`/`lower`/`trim`, label rename & template | **Complete Loki `v3.7` `template_functions` engine**: pipe chains `\|`, `if`/`else`/`else if`/`end`, boolean/comparison ops (`eq`/`ne`/`lt`/`le`/`gt`/`ge`/`and`/`or`/`not`/`contains`/`hasPrefix`/`hasSuffix`), `__timestamp__`, string/encoding/conversion (`toupper`/`tolower`/`trimSpace`/`trimPrefix`/`trimSuffix`/`replace`/`substr`/`trunc`/`printf`/`indent`/`repeat`/`alignLeft`/`alignRight`/`b64enc`/`b64dec`/`fromJson`/`regexReplaceAll`/`regexReplaceAllLiteral`/`default`/`int`/`float`/`bytes`/`duration`/`duration_seconds`), date/time (`date`/`unixEpoch`/`unixToTime`/`toDate`/`toDateInZone`/`now`) |
-| **Range Aggregations & Unwrap** | `count_over_time`, `rate` (log), `bytes_over_time`, `bytes_rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `quantile_over_time`, `absent_over_time`, `offset`, `unwrap` (`duration`/`duration_seconds`/`bytes`) | + unwrapped `rate`, `rate_counter`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time`, `@ <timestamp>` modifier, and subqueries (`[range:step]`) |
-| **Vector Aggregations & Functions** | `sum`, `avg`, `count`, `min`, `max`, `topk`, `bottomk`, `stdvar`, `stddev` with leading/trailing `by`/`without` | + `approx_topk`, `label_replace`, `vector`, `sort`, `sort_desc` |
-| **Binary Ops & Vector Matching** | `+`, `-`, `*`, `/`, `%`, `^`, unary `-`, comparisons + `bool`, 1:1 matching & `{}` broadcast | + `on(...)` / `ignoring(...)`, `group_left(...)` / `group_right(...)`, and logical set ops `and` / `or` / `unless` |
-| **Loki API v1 & Conformance** | `load_loki_json` (Push/Query streams), `to_loki_json` (`streams`/`vector`/`matrix`/`scalar`), 142 tests across 4 targets | + Structured Metadata JSON round-trip + differential conformance test suite validated against Grafana Loki `v3.7.11` |
+| Spec Category | Status | Implemented Syntax & Semantics (`Loki v3.7.11`) |
+| --- | :---: | --- |
+| **Stream Selectors & Structured Metadata** | ✅ | `{k="v", !=, =~, !~}` (full-anchored RE2), Loki v3 **Structured Metadata** (`add_entry_with_metadata` & 3-tuple Loki Push/Query JSON) |
+| **Line Filters** | ✅ | `\|=`, `!=`, `\|~`, `!~`, Loki v3 pattern line filters (`\|>`, `!>`), `ip("IP / CIDR / range")` (IPv4 & IPv6), and `or` disjunctions |
+| **Parsers (All 5 Standard)** | ✅ | `\| json` (auto-flatten + dot/index projection), `\| logfmt` (with `--strict` & `--keep-empty`), `\| pattern`, `\| regexp` (RE2 `(?P<name>)`), `\| unpack` (`_entry` extraction) |
+| **Label Filters & Hygiene** | ✅ | `==`/`=`, `!=`, `=~`, `!~`, `<`, `<=`, `>`, `>=`, `ip()`, `and`/`or`/`,`/`()`, string/number/duration/bytes/IP, `\| drop` & `\| keep` (label names & matchers), `\| decolorize`, `__error__` & `__error_details__` |
+| **Template Engine (`line_format` / `label_format`)** | ✅ | Full Loki `v3.7` `template_functions` engine: `{{- -}}` trim, pipe chains `\|`, `$var := ...`, `if`/`else if`/`else`/`end`, `with`/`else`/`end`, `__line__`, `__timestamp__`, `now`, comparisons (`eq`/`ne`/`lt`/`le`/`gt`/`ge`/`and`/`or`/`not`/`contains`/`hasPrefix`/`hasSuffix`/`regexMatch`), string/formatting (`upper`/`toupper`/`lower`/`tolower`/`title`/`trim`/`trimSpace`/`trimAll`/`trimPrefix`/`trimSuffix`/`replace`/`substr`/`trunc`/`repeat`/`indent`/`nindent`/`alignLeft`/`alignRight`/`split`/`splitList`/`join`/`cat`/`quote`/`squote`/`len`/`printf`/`regexReplaceAll`/`regexReplaceAllLiteral`), encoding/JSON (`b64enc`/`b64dec`/`urlencode`/`urldecode`/`fromJson`/`toJson`/`index`), conversions/math (`default`/`coalesce`/`int`/`float`/`toString`/`bytes`/`duration`/`duration_seconds`/`add`/`sub`/`mul`/`div`/`mod`/`addf`/`subf`/`mulf`/`divf`/`round`/`floor`/`ceil`/`min`/`max`), UTC date/time (`unixEpoch`/`unixEpochMillis`/`unixEpochNanos`/`unixToTime`/`date`/`toDate`/`toDateInZone`) |
+| **Range Aggregations & Unwrap** | ✅ | All 15 functions: `count_over_time`, `rate` (log & unwrapped), `rate_counter` (reset-aware), `bytes_over_time`, `bytes_rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time`, `quantile_over_time`, `absent_over_time`; `unwrap` (`duration`/`duration_seconds`/`bytes`); `offset`, `@ <timestamp>`, and subqueries (`[range:step]` / `[range:]`) |
+| **Vector Aggregations & Functions** | ✅ | All 10 vector aggs (`sum`, `avg`, `count`, `min`, `max`, `topk`, `bottomk`, `approx_topk`, `stdvar`, `stddev` with leading/trailing `by`/`without`) + `label_replace`, `vector`, `sort`, `sort_desc` |
+| **Binary Ops & Vector Matching** | ✅ | `+`, `-`, `*`, `/`, `%`, `^`, unary `-`, comparisons + `bool`, logical set ops (`and`, `or`, `unless`), `on(...)` / `ignoring(...)`, `group_left(...)` / `group_right(...)` |
+| **Loki API v1 & Conformance** | ✅ | `load_loki_json` (Push/Query streams + v3 structured metadata), `to_loki_json` (`streams`/`vector`/`matrix`/`scalar`), **305 unit & Loki `v3.7.11` conformance tests** across 4 targets |
 
 ---
 
@@ -135,8 +149,8 @@ Audited against all **4,381 packages** in the `mooncakes.io` registry (as of Dec
 | --- | --- | --- |
 | `Santa968/moonpromql`, `zhou-wei97/promql` | Prometheus **PromQL** (metrics query language) | `moonlogql` fills the symmetric **Grafana Loki LogQL** half of the cloud-native observability stack. |
 | `moonbitstack/moonlog` | Structured logging writer & Loki push sink (**write path**) | `moonlogql` implements the **query / read / analytics engine** consuming Loki-format streams (`load_loki_json`). |
-| `Nazmi25689/loglens`, `qqq66668/groklite` | Single-host HTTP log analyzer (custom DSL) / Grok regex extractor | `moonlogql` implements standard **Grafana Loki v3.7 LogQL** grammar, multi-stream pipelines, `unwrap` metrics, and Loki API JSON output. |
-| `haol-05/moonloom`, `bobzhang/jqlog`, `sqhyyy/moonlogfmt-lens` | Custom text-pipeline DSL / JSONL jq filter / logfmt schema linter | None implement standard LogQL syntax, composable pipelines, or sliding time-window metric aggregations (`rate`, `quantile_over_time`, `query_range`). |
+| `Nazmi25689/loglens`, `qqq66668/groklite` | Single-host HTTP log analyzer (custom DSL) / Grok regex extractor | `moonlogql` implements standard **Grafana Loki v3.7.11 LogQL** grammar, multi-stream pipelines, template engine, `unwrap` metrics, and Loki API JSON output. |
+| `haol-05/moonloom`, `bobzhang/jqlog`, `sqhyyy/moonlogfmt-lens` | Custom text-pipeline DSL / JSONL jq filter / logfmt schema linter | None implement standard LogQL syntax, composable pipelines, or sliding time-window metric aggregations (`rate`, `quantile_over_time`, subqueries, `query_range`). |
 
 ---
 
@@ -144,13 +158,19 @@ Audited against all **4,381 packages** in the `mooncakes.io` registry (as of Dec
 
 ```text
 moonlogql/
-├── ast/          # Spans, diagnostics, LogQuery & MetricExpr AST, LogQL formatters
-├── re2/          # RE2 -> MoonBit @string.Regex translator ((?P<name>), \d/\w/\s, (?i), [...])
-├── lexer/        # LogQL scanner (compound durations, SI/IEC byte sizes, raw backticks)
-├── parser/       # Recursive-descent + operator-precedence parser for log & metric queries
-├── eval/         # Static validator, pipeline extractors, instant/range query engine, Loki JSON I/O
-├── cmd/main/     # 4-scenario runnable SRE incident debugging CLI demo
-└── moonlogql.mbt # Root public facade (parse, validate, new_engine, re-exported types)
+├── ast/               # Spans, diagnostics, LogQuery & MetricExpr AST, LogQL formatters
+├── re2/               # RE2 -> MoonBit @string.Regex translator, expand_match, replace_all
+├── lexer/             # LogQL v3.7 scanner (compound durations, bytes, flags, |>, !>, :, @)
+├── parser/            # Recursive-descent + precedence parser (pipelines, subqueries, matching)
+├── eval/
+│   ├── types.mbt      # Canonical labels, QueryResult, Loki HTTP API v1 JSON serializer
+│   ├── ip.mbt         # Pure MoonBit IPv4/IPv6 single/CIDR/range matcher & line scanner
+│   ├── template.mbt   # Full Grafana Loki v3.7.11 Go-template AST & 55+ template functions
+│   ├── parsers.mbt    # json, logfmt (--strict/--keep-empty), pattern, unpack, decolorize
+│   └── eval.mbt       # Static validator, pipeline & metric engine, subqueries, vector matching
+├── cmd/main/          # 5-scenario runnable SRE & Loki v3.7.11 showcase CLI
+├── conformance_test.mbt # Dedicated Grafana Loki v3.7.11 end-to-end conformance test suite
+└── moonlogql.mbt      # Root public facade (parse, validate, new_engine, re-exported types)
 ```
 
 ---
@@ -158,17 +178,17 @@ moonlogql/
 ## Verification & Multi-Target Testing
 
 ```bash
-# Static check with warnings denied
-moon check --deny-warn
+# Static check with warnings denied across all targets
+moon check --deny-warn --target all
 
 # Format check
 moon fmt && git diff --exit-code
 
-# Run all 142 unit & end-to-end tests across wasm, wasm-gc, js, and native (debug & release)
+# Run all 305 unit & Loki v3.7.11 conformance tests across wasm, wasm-gc, js, and native (debug & release)
 moon test --target all
 moon test --target all --release
 
-# Run the end-to-end SRE demo across targets
+# Run the end-to-end 5-scenario CLI showcase across targets
 moon run cmd/main --target wasm
 moon run cmd/main --target wasm-gc
 moon run cmd/main --target js
@@ -179,4 +199,4 @@ moon run cmd/main --target native
 
 ## Clean-Room Specification & License
 
-`moonlogql` is a **100% clean-room, original MoonBit implementation** built solely from Grafana Labs' publicly documented [Grafana Loki v3.7 LogQL specification](https://grafana.com/docs/loki/latest/query/). No source code was copied or ported from `grafana/loki` (AGPL-3.0). This repository is licensed under the **Apache License 2.0** ([LICENSE](LICENSE)).
+`moonlogql` is a **100% clean-room, original MoonBit implementation** built solely from Grafana Labs' publicly documented [Grafana Loki v3.7.11 LogQL specification](https://grafana.com/docs/loki/latest/query/). No source code was copied or ported from `grafana/loki` (AGPL-3.0). This repository is licensed under the **Apache License 2.0** ([LICENSE](LICENSE)).

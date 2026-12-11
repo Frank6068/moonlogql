@@ -22,8 +22,11 @@ pub struct CompiledRegex {
   group_names : Array[String]
   re : @string.Regex
 }
+pub fn CompiledRegex::expand_match(Self, String, String) -> String?
 pub fn CompiledRegex::extract_named(Self, String) -> Array[(String, String)]?
 pub fn CompiledRegex::is_match(Self, String) -> Bool
+pub fn CompiledRegex::replace_all(Self, String, String) -> String
+pub fn CompiledRegex::replace_all_literal(Self, String, String) -> String
 
 #derive(Eq, @debug.Debug)
 pub(all) struct TranslatedPattern {

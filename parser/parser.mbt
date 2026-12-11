@@ -56,12 +56,17 @@ fn parse_range_agg_op(name : String) -> @ast.RangeAggOp? {
   match name {
     "count_over_time" => Some(CountOverTime)
     "rate" => Some(Rate)
+    "rate_counter" => Some(RateCounter)
     "bytes_over_time" => Some(BytesOverTime)
     "bytes_rate" => Some(BytesRate)
     "sum_over_time" => Some(SumOverTime)
     "avg_over_time" => Some(AvgOverTime)
     "min_over_time" => Some(MinOverTime)
     "max_over_time" => Some(MaxOverTime)
+    "first_over_time" => Some(FirstOverTime)
+    "last_over_time" => Some(LastOverTime)
+    "stdvar_over_time" => Some(StdvarOverTime)
+    "stddev_over_time" => Some(StddevOverTime)
     "quantile_over_time" => Some(QuantileOverTime)
     "absent_over_time" => Some(AbsentOverTime)
     _ => None
@@ -78,6 +83,7 @@ fn parse_vector_agg_op(name : String) -> @ast.VectorAggOp? {
     "max" => Some(Max)
     "topk" => Some(Topk)
     "bottomk" => Some(Bottomk)
+    "approx_topk" => Some(ApproxTopk)
     "stdvar" => Some(Stdvar)
     "stddev" => Some(Stddev)
     _ => None
@@ -235,6 +241,57 @@ fn Parser::parse_stream_selector(self : Parser) -> @ast.StreamSelector? {
 }
 
 ///|
+fn Parser::parse_ip_call(self : Parser) -> (String, @ast.Span)? {
+  let ip_tok = self.advance() // `ip`
+  if !(self.peek().kind is LParen) {
+    self.add_error(
+      "expected `(` after `ip`, found \{self.peek().kind.describe()}",
+      self.peek().span,
+    )
+    return None
+  }
+  let _ = self.advance()
+  let (pat, _) = match self.expect_string("inside `ip(...)`") {
+    Some(p) => p
+    None => return None
+  }
+  if !(self.peek().kind is RParen) {
+    self.add_error(
+      "expected `)` to close `ip(...)`, found \{self.peek().kind.describe()}",
+      self.peek().span,
+    )
+    return None
+  }
+  let rp = self.advance()
+  Some((pat, @ast.Span::merge(ip_tok.span, rp.span)))
+}
+
+///|
+fn Parser::parse_line_filter_branch(
+  self : Parser,
+  op : @ast.LineFilterOp,
+  op_span : @ast.Span,
+) -> (@ast.PipelineStage, @ast.Span)? {
+  if self.peek().kind is Ident("ip") {
+    match self.parse_ip_call() {
+      Some((pat, ispan)) => {
+        let span = @ast.Span::merge(op_span, ispan)
+        Some((LineFilterIp(op, pat, span), ispan))
+      }
+      None => None
+    }
+  } else {
+    match self.expect_string("after line filter operator") {
+      Some((pattern, pspan)) => {
+        let span = @ast.Span::merge(op_span, pspan)
+        Some((LineFilter(op, pattern, span), pspan))
+      }
+      None => None
+    }
+  }
+}
+
+///|
 /// Parse `{...}` followed by zero or more line filter and `| ...` pipeline stages.
 fn Parser::parse_log_query(self : Parser) -> @ast.LogQuery? {
   let selector = match self.parse_stream_selector() {
@@ -246,22 +303,41 @@ fn Parser::parse_log_query(self : Parser) -> @ast.LogQuery? {
 
   while true {
     match self.peek().kind {
-      PipeEq | BangEq | PipeTilde | BangTilde => {
+      PipeEq | BangEq | PipeTilde | BangTilde | PipeGt | BangGt => {
         let op_tok = self.advance()
         let op : @ast.LineFilterOp = match op_tok.kind {
           PipeEq => Contains
           BangEq => NotContains
           PipeTilde => Regex
-          _ => NotRegex
+          BangTilde => NotRegex
+          PipeGt => Pattern
+          _ => NotPattern
         }
-        let (pattern, pspan) = match
-          self.expect_string("after line filter operator") {
+        let (first_stage, first_end) = match
+          self.parse_line_filter_branch(op, op_tok.span) {
           Some(p) => p
           None => return None
         }
-        let span = @ast.Span::merge(op_tok.span, pspan)
-        stages.push(LineFilter(op, pattern, span))
-        end_span = pspan
+        let mut branch_end = first_end
+        if self.peek().kind is Ident("or") {
+          let branches : Array[@ast.PipelineStage] = [first_stage]
+          while self.peek().kind is Ident("or") {
+            let or_tok = self.advance()
+            match self.parse_line_filter_branch(op, or_tok.span) {
+              Some((st, sp)) => {
+                branches.push(st)
+                branch_end = sp
+              }
+              None => return None
+            }
+          }
+          stages.push(
+            LineFilterOr(branches, @ast.Span::merge(op_tok.span, branch_end)),
+          )
+        } else {
+          stages.push(first_stage)
+        }
+        end_span = branch_end
       }
       Pipe => {
         let pipe_tok = self.advance()
@@ -283,8 +359,16 @@ fn Parser::parse_log_query(self : Parser) -> @ast.LogQuery? {
 ///|
 fn is_stage_terminator(kind : @lexer.TokenKind) -> Bool {
   match kind {
-    Eof | Pipe | PipeEq | PipeTilde | BangEq | BangTilde | LBracket | RParen =>
-      true
+    Eof
+    | Pipe
+    | PipeEq
+    | PipeTilde
+    | PipeGt
+    | BangEq
+    | BangTilde
+    | BangGt
+    | LBracket
+    | RParen => true
     _ => false
   }
 }
@@ -309,14 +393,50 @@ fn Parser::parse_pipe_stage(
     }
     Ident("logfmt") => {
       let _ = self.advance()
+      let mut strict = false
+      let mut keep_empty = false
+      let mut has_flags = false
+      let mut flag_end = tok.span
+      while self.peek().kind is Flag(_) {
+        let ftok = self.advance()
+        match ftok.kind {
+          Flag("strict") => {
+            strict = true
+            has_flags = true
+            flag_end = ftok.span
+          }
+          Flag("keep-empty") => {
+            keep_empty = true
+            has_flags = true
+            flag_end = ftok.span
+          }
+          Flag(other) => {
+            self.add_error(
+              "unknown `logfmt` flag `--\{other}` (expected `--strict` or `--keep-empty`)",
+              ftok.span,
+            )
+            return None
+          }
+          _ => ()
+        }
+      }
       let mappings = self.parse_optional_parser_mappings()
       let end_s = if mappings.is_empty() {
-        tok.span
+        flag_end
       } else {
         mappings[mappings.length() - 1].span
       }
       let span = @ast.Span::merge(pipe_span, end_s)
-      Some((LogfmtParser(mappings, span), span))
+      if has_flags {
+        Some((LogfmtFlagsParser(strict, keep_empty, mappings, span), span))
+      } else {
+        Some((LogfmtParser(mappings, span), span))
+      }
+    }
+    Ident("unpack") => {
+      let _ = self.advance()
+      let span = @ast.Span::merge(pipe_span, tok.span)
+      Some((Unpack(span), span))
     }
     Ident("pattern") => {
       let _ = self.advance()
@@ -402,21 +522,45 @@ fn Parser::parse_pipe_stage(
     }
     Ident("drop") => {
       let _ = self.advance()
-      let (names, end_s) = match self.parse_label_name_list("after `| drop`") {
+      let (items, end_s) = match self.parse_drop_keep_list("after `| drop`") {
         Some(p) => p
         None => return None
       }
       let span = @ast.Span::merge(pipe_span, end_s)
-      Some((Drop(names, span), span))
+      let mut all_names = true
+      let names : Array[String] = []
+      for it in items {
+        match it {
+          Name(n) => names.push(n)
+          Matcher(_) => all_names = false
+        }
+      }
+      if all_names {
+        Some((Drop(names, span), span))
+      } else {
+        Some((DropExpr(items, span), span))
+      }
     }
     Ident("keep") => {
       let _ = self.advance()
-      let (names, end_s) = match self.parse_label_name_list("after `| keep`") {
+      let (items, end_s) = match self.parse_drop_keep_list("after `| keep`") {
         Some(p) => p
         None => return None
       }
       let span = @ast.Span::merge(pipe_span, end_s)
-      Some((Keep(names, span), span))
+      let mut all_names = true
+      let names : Array[String] = []
+      for it in items {
+        match it {
+          Name(n) => names.push(n)
+          Matcher(_) => all_names = false
+        }
+      }
+      if all_names {
+        Some((Keep(names, span), span))
+      } else {
+        Some((KeepExpr(items, span), span))
+      }
     }
     Ident("decolorize") => {
       let _ = self.advance()
@@ -520,28 +664,44 @@ fn Parser::parse_optional_parser_mappings(
 }
 
 ///|
-fn Parser::parse_label_name_list(
+fn is_label_cmp_token(kind : @lexer.TokenKind) -> Bool {
+  match kind {
+    Eq | EqEq | BangEq | EqTilde | BangTilde | Lt | Lte | Gt | Gte => true
+    _ => false
+  }
+}
+
+///|
+fn Parser::parse_drop_keep_list(
   self : Parser,
   context : String,
-) -> (Array[String], @ast.Span)? {
-  let names : Array[String] = []
-  let first = match self.expect_ident(context) {
-    Some(p) => p
-    None => return None
-  }
-  names.push(first.0)
-  let mut end_span = first.1
-  while self.peek().kind is Comma {
-    let _ = self.advance()
-    match self.expect_ident(context) {
-      Some((name, nspan)) => {
-        names.push(name)
-        end_span = nspan
-      }
+) -> (Array[@ast.LabelDropItem], @ast.Span)? {
+  let items : Array[@ast.LabelDropItem] = []
+  let mut end_span = self.peek().span
+  while true {
+    let (name, nspan) = match self.expect_ident(context) {
+      Some(p) => p
       None => return None
     }
+    if is_label_cmp_token(self.peek().kind) {
+      match self.parse_label_filter_rhs(name, nspan) {
+        Some((expr, espan)) => {
+          items.push(Matcher(expr))
+          end_span = espan
+        }
+        None => return None
+      }
+    } else {
+      items.push(Name(name))
+      end_span = nspan
+    }
+    if self.peek().kind is Comma {
+      let _ = self.advance()
+    } else {
+      break
+    }
   }
-  Some((names, end_span))
+  Some((items, end_span))
 }
 
 ///|
@@ -612,6 +772,15 @@ fn Parser::parse_label_filter_atom(
     Some(p) => p
     None => return None
   }
+  self.parse_label_filter_rhs(label, lspan)
+}
+
+///|
+fn Parser::parse_label_filter_rhs(
+  self : Parser,
+  label : String,
+  lspan : @ast.Span,
+) -> (@ast.LabelFilterExpr, @ast.Span)? {
   let op_tok = self.peek()
   let op : @ast.LabelCmpOp = match op_tok.kind {
     Eq | EqEq => {
@@ -656,6 +825,11 @@ fn Parser::parse_label_filter_atom(
   }
   let val_tok = self.peek()
   let (fval, vspan) : (@ast.FilterValue, @ast.Span) = match val_tok.kind {
+    Ident("ip") =>
+      match self.parse_ip_call() {
+        Some((pat, ispan)) => (Ip(pat), ispan)
+        None => return None
+      }
     Str(s) | RawStr(s) => {
       let _ = self.advance()
       (Str(s), val_tok.span)
@@ -690,7 +864,7 @@ fn Parser::parse_label_filter_atom(
     }
     _ => {
       self.add_error(
-        "expected filter literal (string, number, duration, or byte size), found \{val_tok.kind.describe()}",
+        "expected filter literal (string, number, duration, byte size, or `ip(...)`), found \{val_tok.kind.describe()}",
         val_tok.span,
       )
       return None
@@ -701,9 +875,187 @@ fn Parser::parse_label_filter_atom(
 }
 
 ///|
-/// Metric expression grammar (precedence: comparisons < +/- < * / % < ^ < unary < primary).
+fn Parser::parse_paren_label_list(self : Parser) -> Array[String]? {
+  if !(self.peek().kind is LParen) {
+    self.add_error(
+      "expected `(` for label list, found \{self.peek().kind.describe()}",
+      self.peek().span,
+    )
+    return None
+  }
+  let _ = self.advance()
+  let labels : Array[String] = []
+  if !(self.peek().kind is RParen) {
+    while true {
+      let (lbl, _) = match self.expect_ident("in label list") {
+        Some(p) => p
+        None => return None
+      }
+      labels.push(lbl)
+      if self.peek().kind is Comma {
+        let _ = self.advance()
+        if self.peek().kind is RParen {
+          break
+        }
+      } else {
+        break
+      }
+    }
+  }
+  if !(self.peek().kind is RParen) {
+    self.add_error(
+      "expected `)` to close label list, found \{self.peek().kind.describe()}",
+      self.peek().span,
+    )
+    return None
+  }
+  let _ = self.advance()
+  Some(labels)
+}
+
+///|
+fn Parser::parse_optional_vector_matching(
+  self : Parser,
+) -> (Bool, @ast.VectorMatching?) {
+  let mut has_vm = false
+  let mut is_on = false
+  let mut match_labels : Array[String] = []
+  let mut card : @ast.MatchCard = OneToOne
+
+  match self.peek().kind {
+    Ident("on") => {
+      let _ = self.advance()
+      match self.parse_paren_label_list() {
+        Some(lbls) => {
+          has_vm = true
+          is_on = true
+          match_labels = lbls
+        }
+        None => return (false, None)
+      }
+    }
+    Ident("ignoring") => {
+      let _ = self.advance()
+      match self.parse_paren_label_list() {
+        Some(lbls) => {
+          has_vm = true
+          is_on = false
+          match_labels = lbls
+        }
+        None => return (false, None)
+      }
+    }
+    _ => ()
+  }
+
+  match self.peek().kind {
+    Ident("group_left") => {
+      let _ = self.advance()
+      has_vm = true
+      let extra = if self.peek().kind is LParen {
+        match self.parse_paren_label_list() {
+          Some(lbls) => lbls
+          None => return (false, None)
+        }
+      } else {
+        []
+      }
+      card = ManyToOne(extra)
+    }
+    Ident("group_right") => {
+      let _ = self.advance()
+      has_vm = true
+      let extra = if self.peek().kind is LParen {
+        match self.parse_paren_label_list() {
+          Some(lbls) => lbls
+          None => return (false, None)
+        }
+      } else {
+        []
+      }
+      card = OneToMany(extra)
+    }
+    _ => ()
+  }
+
+  if has_vm {
+    (true, Some({ on: is_on, labels: match_labels, card, }))
+  } else {
+    (true, None)
+  }
+}
+
+///|
+fn make_bin_expr(
+  op : @ast.MetricBinOp,
+  bool_mod : Bool,
+  vm : @ast.VectorMatching?,
+  lhs : @ast.MetricExpr,
+  rhs : @ast.MetricExpr,
+) -> @ast.MetricExpr {
+  let sp = @ast.Span::merge(lhs.span(), rhs.span())
+  match vm {
+    Some(m) => BinaryMatch(op, bool_mod, m, lhs, rhs, sp)
+    None => Binary(op, bool_mod, lhs, rhs, sp)
+  }
+}
+
+///|
+/// Metric expression grammar (precedence: or < and/unless < cmp < +/- < * / % < ^ < unary < primary).
 fn Parser::parse_metric_expr(self : Parser) -> @ast.MetricExpr? {
-  self.parse_metric_cmp()
+  self.parse_metric_or()
+}
+
+///|
+fn Parser::parse_metric_or(self : Parser) -> @ast.MetricExpr? {
+  let mut lhs = match self.parse_metric_and_unless() {
+    Some(e) => e
+    None => return None
+  }
+  while self.peek().kind is Ident("or") {
+    let _ = self.advance()
+    let (ok, vm) = self.parse_optional_vector_matching()
+    if !ok {
+      return None
+    }
+    let rhs = match self.parse_metric_and_unless() {
+      Some(r) => r
+      None => return None
+    }
+    lhs = make_bin_expr(Or, false, vm, lhs, rhs)
+  }
+  Some(lhs)
+}
+
+///|
+fn Parser::parse_metric_and_unless(self : Parser) -> @ast.MetricExpr? {
+  let mut lhs = match self.parse_metric_cmp() {
+    Some(e) => e
+    None => return None
+  }
+  while true {
+    let op_opt : @ast.MetricBinOp? = match self.peek().kind {
+      Ident("and") => Some(And)
+      Ident("unless") => Some(Unless)
+      _ => None
+    }
+    match op_opt {
+      Some(op) => {
+        let _ = self.advance()
+        let (ok, vm) = self.parse_optional_vector_matching()
+        if !ok {
+          return None
+        }
+        let rhs = match self.parse_metric_cmp() {
+          Some(r) => r
+          None => return None
+        }
+        lhs = make_bin_expr(op, false, vm, lhs, rhs)
+      }
+      None => break
+    }
+  }
+  Some(lhs)
 }
 
 ///|
@@ -731,17 +1083,15 @@ fn Parser::parse_metric_cmp(self : Parser) -> @ast.MetricExpr? {
         } else {
           false
         }
+        let (ok, vm) = self.parse_optional_vector_matching()
+        if !ok {
+          return None
+        }
         let rhs = match self.parse_metric_add() {
           Some(r) => r
           None => return None
         }
-        lhs = Binary(
-          op,
-          bool_mod,
-          lhs,
-          rhs,
-          @ast.Span::merge(lhs.span(), rhs.span()),
-        )
+        lhs = make_bin_expr(op, bool_mod, vm, lhs, rhs)
       }
       None => break
     }
@@ -764,17 +1114,15 @@ fn Parser::parse_metric_add(self : Parser) -> @ast.MetricExpr? {
     match op_opt {
       Some(op) => {
         let _ = self.advance()
+        let (ok, vm) = self.parse_optional_vector_matching()
+        if !ok {
+          return None
+        }
         let rhs = match self.parse_metric_mul() {
           Some(r) => r
           None => return None
         }
-        lhs = Binary(
-          op,
-          false,
-          lhs,
-          rhs,
-          @ast.Span::merge(lhs.span(), rhs.span()),
-        )
+        lhs = make_bin_expr(op, false, vm, lhs, rhs)
       }
       None => break
     }
@@ -798,17 +1146,15 @@ fn Parser::parse_metric_mul(self : Parser) -> @ast.MetricExpr? {
     match op_opt {
       Some(op) => {
         let _ = self.advance()
+        let (ok, vm) = self.parse_optional_vector_matching()
+        if !ok {
+          return None
+        }
         let rhs = match self.parse_metric_pow() {
           Some(r) => r
           None => return None
         }
-        lhs = Binary(
-          op,
-          false,
-          lhs,
-          rhs,
-          @ast.Span::merge(lhs.span(), rhs.span()),
-        )
+        lhs = make_bin_expr(op, false, vm, lhs, rhs)
       }
       None => break
     }
@@ -824,11 +1170,12 @@ fn Parser::parse_metric_pow(self : Parser) -> @ast.MetricExpr? {
   }
   if self.peek().kind is Caret {
     let _ = self.advance()
+    let (ok, vm) = self.parse_optional_vector_matching()
+    if !ok {
+      return None
+    }
     match self.parse_metric_pow() {
-      Some(rhs) =>
-        Some(
-          Binary(Pow, false, lhs, rhs, @ast.Span::merge(lhs.span(), rhs.span())),
-        )
+      Some(rhs) => Some(make_bin_expr(Pow, false, vm, lhs, rhs))
       None => None
     }
   } else {
@@ -898,6 +1245,89 @@ fn Parser::parse_grouping_clause(self : Parser) -> (@ast.Grouping, @ast.Span)? {
 }
 
 ///|
+fn parse_unix_sec_to_ns(raw : String) -> Int64? {
+  // Parse Unix seconds (integer or decimal like `1700000300` or `1700000300.5`) to exact Int64 nanoseconds
+  let chars : Array[Char] = []
+  for ch in raw {
+    chars.push(ch)
+  }
+  let n = chars.length()
+  if n == 0 {
+    return None
+  }
+  let mut i = 0
+  let mut whole : Int64 = 0L
+  while i < n && chars[i] >= '0' && chars[i] <= '9' {
+    whole = whole * 10L + (chars[i].to_int() - 48).to_int64()
+    i = i + 1
+  }
+  let mut frac_ns : Int64 = 0L
+  if i < n && chars[i] == '.' {
+    i = i + 1
+    let mut scale : Int64 = 100_000_000L
+    while i < n && chars[i] >= '0' && chars[i] <= '9' {
+      if scale > 0L {
+        frac_ns = frac_ns + (chars[i].to_int() - 48).to_int64() * scale
+        scale = scale / 10L
+      }
+      i = i + 1
+    }
+  }
+  if i != n {
+    return None
+  }
+  Some(whole * 1_000_000_000L + frac_ns)
+}
+
+///|
+fn Parser::parse_offset_and_at(self : Parser) -> (Bool, Int64?, Int64?) {
+  let mut offset_ns : Int64? = None
+  let mut at_ns : Int64? = None
+  for _iter = 0; _iter < 2; _iter = _iter + 1 {
+    if self.peek().kind is Ident("offset") && offset_ns is None {
+      let _ = self.advance()
+      match self.peek().kind {
+        Duration(ns, _) => {
+          let _ = self.advance()
+          offset_ns = Some(ns)
+        }
+        _ => {
+          self.add_error(
+            "expected duration literal after `offset`",
+            self.peek().span,
+          )
+          return (false, None, None)
+        }
+      }
+    } else if self.peek().kind is At && at_ns is None {
+      let _ = self.advance()
+      match self.peek().kind {
+        Number(_, raw) => {
+          let tok = self.advance()
+          match parse_unix_sec_to_ns(raw) {
+            Some(ns) => at_ns = Some(ns)
+            None => {
+              self.add_error("invalid `@` Unix timestamp `\{raw}`", tok.span)
+              return (false, None, None)
+            }
+          }
+        }
+        _ => {
+          self.add_error(
+            "expected Unix timestamp in seconds after `@`",
+            self.peek().span,
+          )
+          return (false, None, None)
+        }
+      }
+    } else {
+      break
+    }
+  }
+  (true, offset_ns, at_ns)
+}
+
+///|
 fn Parser::parse_metric_primary(self : Parser) -> @ast.MetricExpr? {
   let tok = self.peek()
   match tok.kind {
@@ -922,7 +1352,117 @@ fn Parser::parse_metric_primary(self : Parser) -> @ast.MetricExpr? {
       Some(inner)
     }
     Ident(name) => {
-      // 1. Range aggregation: `rate({app="api"} [5m])`, `quantile_over_time(0.95, {...} | unwrap latency [5m])`
+      // 0. Built-in metric functions: `label_replace`, `vector`, `sort`, `sort_desc`
+      if name == "label_replace" {
+        let fn_tok = self.advance()
+        if !(self.peek().kind is LParen) {
+          self.add_error("expected `(` after `label_replace`", self.peek().span)
+          return None
+        }
+        let _ = self.advance()
+        let inner = match self.parse_metric_expr() {
+          Some(e) => e
+          None => return None
+        }
+        if !(self.peek().kind is Comma) {
+          self.add_error(
+            "expected `,` after vector in `label_replace`",
+            self.peek().span,
+          )
+          return None
+        }
+        let _ = self.advance()
+        let (dst, _) = match
+          self.expect_string("as dst_label in `label_replace`") {
+          Some(p) => p
+          None => return None
+        }
+        if !(self.peek().kind is Comma) {
+          self.add_error(
+            "expected `,` after dst_label in `label_replace`",
+            self.peek().span,
+          )
+          return None
+        }
+        let _ = self.advance()
+        let (repl, _) = match
+          self.expect_string("as replacement in `label_replace`") {
+          Some(p) => p
+          None => return None
+        }
+        if !(self.peek().kind is Comma) {
+          self.add_error(
+            "expected `,` after replacement in `label_replace`",
+            self.peek().span,
+          )
+          return None
+        }
+        let _ = self.advance()
+        let (src, _) = match
+          self.expect_string("as src_label in `label_replace`") {
+          Some(p) => p
+          None => return None
+        }
+        if !(self.peek().kind is Comma) {
+          self.add_error(
+            "expected `,` after src_label in `label_replace`",
+            self.peek().span,
+          )
+          return None
+        }
+        let _ = self.advance()
+        let (regex, _) = match
+          self.expect_string("as regex in `label_replace`") {
+          Some(p) => p
+          None => return None
+        }
+        if !(self.peek().kind is RParen) {
+          self.add_error(
+            "expected `)` to close `label_replace`",
+            self.peek().span,
+          )
+          return None
+        }
+        let rp = self.advance()
+        return Some(
+          LabelReplace(
+            inner,
+            dst,
+            repl,
+            src,
+            regex,
+            @ast.Span::merge(fn_tok.span, rp.span),
+          ),
+        )
+      }
+      if name == "vector" || name == "sort" || name == "sort_desc" {
+        let fn_tok = self.advance()
+        if !(self.peek().kind is LParen) {
+          self.add_error("expected `(` after `\{name}`", self.peek().span)
+          return None
+        }
+        let _ = self.advance()
+        let inner = match self.parse_metric_expr() {
+          Some(e) => e
+          None => return None
+        }
+        if !(self.peek().kind is RParen) {
+          self.add_error(
+            "expected `)` to close `\{name}(...)`",
+            self.peek().span,
+          )
+          return None
+        }
+        let rp = self.advance()
+        let sp = @ast.Span::merge(fn_tok.span, rp.span)
+        if name == "vector" {
+          return Some(VectorFn(inner, sp))
+        } else {
+          return Some(Sort(inner, name == "sort_desc", sp))
+        }
+      }
+
+      // 1. Range aggregation or Subquery: `rate({app="api"} [5m])` or `max_over_time(rate({...}[1m])[5m:1m])`
       match parse_range_agg_op(name) {
         Some(rop) => {
           let fn_tok = self.advance()
@@ -958,79 +1498,144 @@ fn Parser::parse_metric_primary(self : Parser) -> @ast.MetricExpr? {
             }
             let _ = self.advance()
           }
-          let log_q = match self.parse_log_query() {
-            Some(lq) => lq
-            None => return None
-          }
-          if !(self.peek().kind is LBracket) {
-            self.add_error(
-              "expected range duration `[5m]` inside `\{name}(...)`, found \{self.peek().kind.describe()}",
-              self.peek().span,
-            )
-            return None
-          }
-          let _ = self.advance()
-          let range_ns = match self.peek().kind {
-            Duration(ns, _) => {
-              let _ = self.advance()
-              ns
+          if self.peek().kind is LBrace {
+            let log_q = match self.parse_log_query() {
+              Some(lq) => lq
+              None => return None
             }
-            _ => {
+            if !(self.peek().kind is LBracket) {
               self.add_error(
-                "expected duration literal (e.g. `5m`, `30s`) inside `[...]`, found \{self.peek().kind.describe()}",
+                "expected range duration `[5m]` inside `\{name}(...)`, found \{self.peek().kind.describe()}",
                 self.peek().span,
               )
               return None
             }
-          }
-          if !(self.peek().kind is RBracket) {
-            self.add_error(
-              "expected `]` after range duration, found \{self.peek().kind.describe()}",
-              self.peek().span,
-            )
-            return None
-          }
-          let _ = self.advance()
-          let mut offset_ns : Int64? = None
-          if self.peek().kind is Ident("offset") {
             let _ = self.advance()
-            match self.peek().kind {
+            let range_ns = match self.peek().kind {
               Duration(ns, _) => {
                 let _ = self.advance()
-                offset_ns = Some(ns)
+                ns
               }
               _ => {
                 self.add_error(
-                  "expected duration literal after `offset`",
+                  "expected duration literal (e.g. `5m`, `30s`) inside `[...]`, found \{self.peek().kind.describe()}",
                   self.peek().span,
                 )
                 return None
               }
             }
-          }
-          if !(self.peek().kind is RParen) {
-            self.add_error(
-              "expected `)` to close `\{name}(...)`, found \{self.peek().kind.describe()}",
-              self.peek().span,
+            if !(self.peek().kind is RBracket) {
+              self.add_error(
+                "expected `]` after range duration, found \{self.peek().kind.describe()}",
+                self.peek().span,
+              )
+              return None
+            }
+            let _ = self.advance()
+            let (mod_ok, offset_ns, at_ns) = self.parse_offset_and_at()
+            if !mod_ok {
+              return None
+            }
+            if !(self.peek().kind is RParen) {
+              self.add_error(
+                "expected `)` to close `\{name}(...)`, found \{self.peek().kind.describe()}",
+                self.peek().span,
+              )
+              return None
+            }
+            let rp = self.advance()
+            let sp = @ast.Span::merge(fn_tok.span, rp.span)
+            match at_ns {
+              Some(ts) =>
+                return Some(
+                  RangeAggAt(rop, phi, log_q, range_ns, offset_ns, ts, sp),
+                )
+              None =>
+                return Some(RangeAgg(rop, phi, log_q, range_ns, offset_ns, sp))
+            }
+          } else {
+            // Subquery: `<range_op>(<metric_expr>[<range>:<step?>] [offset ...] [@ ...])`
+            let inner_me = match self.parse_metric_expr() {
+              Some(e) => e
+              None => return None
+            }
+            if !(self.peek().kind is LBracket) {
+              self.add_error(
+                "expected subquery range `[5m:1m]` inside `\{name}(...)`, found \{self.peek().kind.describe()}",
+                self.peek().span,
+              )
+              return None
+            }
+            let _ = self.advance()
+            let range_ns = match self.peek().kind {
+              Duration(ns, _) => {
+                let _ = self.advance()
+                ns
+              }
+              _ => {
+                self.add_error(
+                  "expected duration literal in subquery `[range:step]`, found \{self.peek().kind.describe()}",
+                  self.peek().span,
+                )
+                return None
+              }
+            }
+            if !(self.peek().kind is Colon) {
+              self.add_error(
+                "expected `:` in subquery `[range:step]`, found \{self.peek().kind.describe()}",
+                self.peek().span,
+              )
+              return None
+            }
+            let _ = self.advance()
+            let mut step_ns : Int64? = None
+            if self.peek().kind is Duration(_, _) {
+              match self.peek().kind {
+                Duration(ns, _) => {
+                  let _ = self.advance()
+                  step_ns = Some(ns)
+                }
+                _ => ()
+              }
+            }
+            if !(self.peek().kind is RBracket) {
+              self.add_error(
+                "expected `]` to close subquery range, found \{self.peek().kind.describe()}",
+                self.peek().span,
+              )
+              return None
+            }
+            let _ = self.advance()
+            let (mod_ok, offset_ns, at_ns) = self.parse_offset_and_at()
+            if !mod_ok {
+              return None
+            }
+            if !(self.peek().kind is RParen) {
+              self.add_error(
+                "expected `)` to close `\{name}(...)`, found \{self.peek().kind.describe()}",
+                self.peek().span,
+              )
+              return None
+            }
+            let rp = self.advance()
+            return Some(
+              Subquery(
+                rop,
+                phi,
+                inner_me,
+                range_ns,
+                step_ns,
+                offset_ns,
+                at_ns,
+                @ast.Span::merge(fn_tok.span, rp.span),
+              ),
             )
-            return None
           }
-          let rp = self.advance()
-          return Some(
-            RangeAgg(
-              rop,
-              phi,
-              log_q,
-              range_ns,
-              offset_ns,
-              @ast.Span::merge(fn_tok.span, rp.span),
-            ),
-          )
         }
         None => ()
       }
 
-      // 2. Vector aggregation: `sum by (service) (...)` or `sum(...) by (service)` or `topk(5, ...)`
+      // 2. Vector aggregation: `sum by (service) (...)` or `sum(...) by (service)` or `topk(5, ...)` or `approx_topk(5, ...)`
       match parse_vector_agg_op(name) {
         Some(vop) => {
           let fn_tok = self.advance()
@@ -1048,7 +1653,7 @@ fn Parser::parse_metric_primary(self : Parser) -> @ast.MetricExpr? {
           }
           let _ = self.advance()
           let mut k_param : Int32? = None
-          if vop is Topk || vop is Bottomk {
+          if vop is Topk || vop is Bottomk || vop is ApproxTopk {
             match self.peek().kind {
               Number(n, _) => {
                 let _ = self.advance()

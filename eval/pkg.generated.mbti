@@ -11,7 +11,11 @@ pub fn apply_json_parser(String, Array[@ast.LabelMapping], Map[String, String]) 
 
 pub fn apply_logfmt_parser(String, Array[@ast.LabelMapping], Map[String, String]) -> Unit
 
+pub fn apply_logfmt_parser_opts(String, Array[@ast.LabelMapping], Bool, Bool, Map[String, String]) -> Unit
+
 pub fn apply_pattern_parser(String, String, Map[String, String]) -> Unit
+
+pub fn apply_unpack_parser(String, Map[String, String]) -> String
 
 pub fn canonical_labels(Map[String, String]) -> Array[(String, String)]
 
@@ -21,7 +25,19 @@ pub fn format_metric_value(Double) -> String
 
 pub fn lex_compare_string(String, String) -> Int32
 
+pub fn match_pattern_line(String, String) -> Bool
+
+pub fn parse_ip_addr(String) -> IpAddr?
+
+pub fn parse_ip_matcher(String) -> Result[IpMatcher, String]
+
+pub fn parse_ipv4(String) -> IpAddr?
+
+pub fn parse_ipv6(String) -> IpAddr?
+
 pub fn render_template(String, String, Map[String, String]) -> String
+
+pub fn render_template_full(String, String, Int64, Int64, Map[String, String]) -> String
 
 pub fn strip_ansi(String) -> String
 
@@ -34,9 +50,12 @@ pub fn validate_query(@ast.Query) -> Array[@ast.Diagnostic]
 // Types and methods
 pub struct Engine {
   streams : Array[LogStream]
+  meta_streams : Array[Array[Map[String, String]]]
 }
 pub fn Engine::add_entry(Self, Map[String, String], Int64, String) -> Unit
+pub fn Engine::add_entry_with_metadata(Self, Map[String, String], Int64, String, Map[String, String]) -> Unit
 pub fn Engine::add_stream(Self, Map[String, String], Array[LogEntry]) -> Unit
+pub fn Engine::add_stream_with_metadata(Self, Map[String, String], Array[(LogEntry, Map[String, String])]) -> Unit
 pub fn Engine::entry_count(Self) -> Int32
 pub fn Engine::load_loki_json(Self, String) -> Result[Int32, String]
 pub fn Engine::new() -> Self
@@ -50,6 +69,22 @@ pub(all) struct EvalOutput {
   diagnostics : Array[@ast.Diagnostic]
 }
 pub fn EvalOutput::is_ok(Self) -> Bool
+
+#derive(Eq, @debug.Debug)
+pub(all) struct IpAddr {
+  hi : UInt64
+  lo : UInt64
+  is_v4 : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct IpMatcher {
+  start : IpAddr
+  end : IpAddr
+  is_v4 : Bool
+}
+pub fn IpMatcher::matches_ip(Self, String) -> Bool
+pub fn IpMatcher::matches_line(Self, String) -> Bool
 
 #derive(Eq, @debug.Debug)
 pub(all) struct LogEntry {

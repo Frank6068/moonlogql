@@ -122,13 +122,21 @@ fn main {
     "\u{1b}[31mERROR\u{1b}[0m job=retry-42 retries=3",
   )
 
+  // 5. Loki v3 packed log with Structured Metadata (`trace_id`, `tenant`)
+  engine.add_entry_with_metadata(
+    { "env": "prod", "service": "edge-pack" },
+    t0 + 250L * sec,
+    "{\"_entry\":\"10.0.1.9 - bob \\\"POST /api/payment HTTP/1.1\\\" 503 1842\",\"pod\":\"edge-01\"}",
+    { "trace_id": "tr-88a1", "tenant": "acme" },
+  )
+
   let eval_ts = t0 + 300L * sec // end of 5-minute window
 
   println(
     "======================================================================",
   )
   println(
-    "  moonlogql v\{@moonlogql.version()} — Pure MoonBit Grafana Loki LogQL Engine",
+    "  moonlogql v\{@moonlogql.version()} — Pure MoonBit Grafana Loki v3.7.11 LogQL Engine",
   )
   println(
     "  Loaded \{engine.stream_count()} streams / \{engine.entry_count()} log entries",
@@ -181,4 +189,17 @@ fn main {
     eval_ts,
   )
   run_and_print(engine, "quantile_over_time(1.5, {env=\"prod\"} [5m])", eval_ts)
+  println("")
+
+  println(
+    "[Case 5] Loki v3.7.11: Structured Metadata + `unpack` + `ip()` + Template `if`/`date` + Subquery + `label_replace`",
+  )
+  run_and_print(
+    engine, "{env=\"prod\", service=\"edge-pack\"} | trace_id == \"tr-88a1\" | unpack | pattern `<ip> - <user> \"<method> <path> <_>\" <status> <bytes>` | ip == ip(\"10.0.1.0/24\") | line_format `{{ __timestamp__ | date \"2006-01-02 15:04:05\" }} [{{ if ge (int .status) 500 }}CRIT{{ else }}OK{{ end }}] {{ .tenant | upper }} {{ .pod }} {{ .method }} {{ .path }}`",
+    eval_ts,
+  )
+  run_and_print(
+    engine, "label_replace(max_over_time(count_over_time({env=\"prod\", service=\"checkout\"} |= \"error\" [1m])[5m:1m]), \"tier\", \"$1-critical\", \"service\", \"(.*)\")",
+    eval_ts,
+  )
 }

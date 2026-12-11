@@ -482,3 +482,282 @@ test "parse rejects unwrap missing closing paren" {
 test "parse rejects label filter with invalid literal" {
   let _ = parse_err("{app=\"api\"} | status >= foo")
 }
+
+///|
+test "parse Loki v3 pattern line filters and ip line filters" {
+  match
+    parse_ok(
+      "{job=\"nginx\"} |> \"<_> 500 <_>\" !> \"healthz\" |= ip(\"10.0.0.0/8\")",
+    ) {
+    Log(lq) => {
+      assert_eq(lq.stages.length(), 3)
+      assert_true(lq.stages[0] is LineFilter(Pattern, "<_> 500 <_>", _))
+      assert_true(lq.stages[1] is LineFilter(NotPattern, "healthz", _))
+      assert_true(lq.stages[2] is LineFilterIp(Contains, "10.0.0.0/8", _))
+    }
+    _ => fail("expected Log query")
+  }
+}
+
+///|
+test "parse line filter or disjunction" {
+  match
+    parse_ok(
+      "{app=\"web\"} |= \"error\" or \"fatal\" or ip(\"192.168.1.0/24\")",
+    ) {
+    Log(lq) =>
+      match lq.stages[0] {
+        LineFilterOr(branches, _) => assert_eq(branches.length(), 3)
+        _ => fail("expected LineFilterOr")
+      }
+    _ => fail("expected Log query")
+  }
+}
+
+///|
+test "parse unpack and logfmt with --strict and --keep-empty flags" {
+  match
+    parse_ok("{app=\"a\"} | unpack | logfmt --strict --keep-empty status, msg") {
+    Log(lq) => {
+      assert_eq(lq.stages.length(), 2)
+      assert_true(lq.stages[0] is Unpack(_))
+      match lq.stages[1] {
+        LogfmtFlagsParser(true, true, maps, _) => assert_eq(maps.length(), 2)
+        _ => fail("expected LogfmtFlagsParser(true, true)")
+      }
+    }
+    _ => fail("expected Log query")
+  }
+  let _ = parse_err("{app=\"a\"} | logfmt --bogus")
+}
+
+///|
+test "parse matcher-form drop and keep plus ip label filter" {
+  match
+    parse_ok(
+      "{app=\"a\"} | json | client_ip == ip(\"10.0.0.0/8\") | drop pod, path=~\"/health.*\" | keep env, status >= 500",
+    ) {
+    Log(lq) => {
+      assert_true(
+        lq.stages[1]
+        is LabelFilter(Compare("client_ip", Eq, Ip("10.0.0.0/8"), _), _),
+      )
+      assert_true(lq.stages[2] is DropExpr(_, _))
+      assert_true(lq.stages[3] is KeepExpr(_, _))
+    }
+    _ => fail("expected Log query")
+  }
+}
+
+///|
+test "parse Loki v3 range aggregations at modifier and subqueries" {
+  for
+    q in [
+      "rate_counter({a=\"1\"} | unwrap x [5m])", "first_over_time({a=\"1\"} | unwrap x [5m])",
+      "last_over_time({a=\"1\"} | unwrap x [5m])", "stddev_over_time({a=\"1\"} | unwrap x [5m])",
+      "stdvar_over_time({a=\"1\"} | unwrap x [5m])", "count_over_time({a=\"1\"} [5m] @ 1700000300)",
+      "count_over_time({a=\"1\"} [5m] offset 1m @ 1700000300)", "max_over_time(rate({a=\"1\"} [1m])[5m:1m])",
+      "avg_over_time(sum by (svc) (rate({a=\"1\"} [1m]))[10m:] offset 2m @ 1700000600)",
+    ] {
+    assert_true(@parser.parse(q).is_ok())
+  }
+}
+
+///|
+test "parse approx_topk label_replace vector sort and sort_desc" {
+  assert_true(
+    @parser.parse("approx_topk(5, count_over_time({a=\"1\"} [5m]))").is_ok(),
+  )
+  assert_true(
+    @parser.parse(
+      "label_replace(count_over_time({a=\"1\"} [5m]), \"dst\", \"$1\", \"a\", \"(.*)\")",
+    ).is_ok(),
+  )
+  assert_true(@parser.parse("vector(0)").is_ok())
+  assert_true(@parser.parse("sort(count_over_time({a=\"1\"} [5m]))").is_ok())
+  assert_true(
+    @parser.parse("sort_desc(count_over_time({a=\"1\"} [5m]))").is_ok(),
+  )
+}
+
+///|
+test "parse vector matching modifiers and logical set operators" {
+  for
+    q in [
+      "count_over_time({a=\"1\"} [5m]) / on (svc) count_over_time({a=\"2\"} [5m])",
+      "count_over_time({a=\"1\"} [5m]) + ignoring (pod) group_left (region) count_over_time({a=\"2\"} [5m])",
+      "count_over_time({a=\"1\"} [5m]) * on (svc) group_right count_over_time({a=\"2\"} [5m])",
+      "count_over_time({a=\"1\"} [5m]) and on (svc) count_over_time({a=\"2\"} [5m])",
+      "count_over_time({a=\"1\"} [5m]) unless count_over_time({a=\"2\"} [5m])", "count_over_time({a=\"1\"} [5m]) or vector(0)",
+    ] {
+    assert_true(@parser.parse(q).is_ok())
+  }
+}
+
+///|
+test "parse binary precedence or lower than and/unless lower than comparison" {
+  match parse_ok("1 == 1 or 2 == 2 and 3 == 3") {
+    Metric(
+      Binary(
+        Or,
+        false,
+        Binary(Eq, false, _, _, _),
+        Binary(And, false, _, _, _),
+        _,
+      ),
+    ) => ()
+    _ => fail("expected `or` lower precedence than `and`")
+  }
+  match parse_ok("1 + 2 unless 3 * 4") {
+    Metric(
+      Binary(
+        Unless,
+        false,
+        Binary(Add, false, _, _, _),
+        Binary(Mul, false, _, _, _),
+        _,
+      ),
+    ) => ()
+    _ => fail("expected `unless` lower precedence than arithmetic")
+  }
+}
+
+///|
+test "parse at modifier before offset and offset before at" {
+  assert_true(
+    @parser.parse("rate({a=\"1\"} [5m] @ 1700000300 offset 1m)").is_ok(),
+  )
+  assert_true(
+    @parser.parse("rate({a=\"1\"} [5m] offset 1m @ 1700000300.5)").is_ok(),
+  )
+}
+
+///|
+test "parse nested subquery inside vector aggregation" {
+  let q = "sum by (svc) (max_over_time(rate({env=\"prod\"} [1m])[5m:30s]))"
+  match parse_ok(q) {
+    Metric(
+      VectorAgg(
+        Sum,
+        None,
+        By(["svc"]),
+        Subquery(
+          MaxOverTime,
+          None,
+          _,
+          300_000_000_000L,
+          Some(30_000_000_000L),
+          None,
+          None,
+          _,
+        ),
+        _,
+      ),
+    ) => ()
+    _ => fail("expected nested subquery in VectorAgg")
+  }
+}
+
+///|
+test "parse quantile_over_time subquery with default step" {
+  match parse_ok("quantile_over_time(0.9, rate({a=\"1\"} [1m])[10m:])") {
+    Metric(
+      Subquery(
+        QuantileOverTime,
+        Some(0.9),
+        _,
+        600_000_000_000L,
+        None,
+        None,
+        None,
+        _,
+      ),
+    ) => ()
+    _ => fail("expected quantile_over_time subquery")
+  }
+}
+
+///|
+test "parse empty on() and ignoring() label lists" {
+  assert_true(@parser.parse("vector(1) + on () vector(2)").is_ok())
+  assert_true(
+    @parser.parse("vector(1) + ignoring () group_left vector(2)").is_ok(),
+  )
+}
+
+///|
+test "parse bool modifier combined with on() and group_left()" {
+  let q = "count_over_time({a=\"1\"} [5m]) > bool on (svc) group_left (tier) count_over_time({a=\"2\"} [5m])"
+  match parse_ok(q) {
+    Metric(BinaryMatch(Gt, true, vm, _, _, _)) => {
+      assert_true(vm.on)
+      assert_eq(vm.labels, ["svc"])
+      assert_eq(vm.card, ManyToOne(["tier"]))
+    }
+    _ => fail("expected BinaryMatch with bool and group_left")
+  }
+}
+
+///|
+test "parse logfmt --strict only and --keep-empty only" {
+  match parse_ok("{a=\"1\"} | logfmt --strict") {
+    Log(lq) =>
+      assert_true(lq.stages[0] is LogfmtFlagsParser(true, false, [], _))
+    _ => fail("expected LogfmtFlagsParser(true, false)")
+  }
+  match parse_ok("{a=\"1\"} | logfmt --keep-empty") {
+    Log(lq) =>
+      assert_true(lq.stages[0] is LogfmtFlagsParser(false, true, [], _))
+    _ => fail("expected LogfmtFlagsParser(false, true)")
+  }
+}
+
+///|
+test "parse pattern line filter chained with json and unwrap" {
+  assert_true(
+    @parser.parse(
+      "avg_over_time({app=\"gw\"} |> \"POST <_> 500\" | json latency | unwrap latency [5m])",
+    ).is_ok(),
+  )
+}
+
+///|
+test "parse rejects malformed ip() calls" {
+  let _ = parse_err("{a=\"1\"} |= ip(123)")
+  let _ = parse_err("{a=\"1\"} |= ip(\"10.0.0.1\"")
+  let _ = parse_err("{a=\"1\"} | client == ip")
+}
+
+///|
+test "parse rejects malformed label_replace missing arguments" {
+  let _ = parse_err("label_replace(vector(1), \"dst\", \"$1\")")
+  let _ = parse_err("label_replace(vector(1), 123, \"$1\", \"s\", \".*\")")
+}
+
+///|
+test "parse rejects malformed @ modifier" {
+  let _ = parse_err("rate({a=\"1\"} [5m] @ notanumber)")
+  let _ = parse_err("rate({a=\"1\"} [5m] @ )")
+}
+
+///|
+test "parse rejects subquery missing colon" {
+  let _ = parse_err("max_over_time(rate({a=\"1\"} [1m])[5m])")
+}
+
+///|
+test "parse rejects approx_topk without k" {
+  let _ = parse_err("approx_topk(count_over_time({a=\"1\"} [5m]))")
+}
+
+///|
+test "parse rejects sort and vector without parens" {
+  let _ = parse_err("sort count_over_time({a=\"1\"} [5m])")
+  let _ = parse_err("vector 1")
+}
+
+///|
+test "parse rejects incomplete on() modifier" {
+  let _ = parse_err("vector(1) + on svc vector(2)")
+  let _ = parse_err("vector(1) + ignoring (svc vector(2)")
+}

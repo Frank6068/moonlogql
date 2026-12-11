@@ -572,6 +572,19 @@ pub fn tokenize(source : String) -> LexResult {
               },
             })
           }
+          Some('>') => {
+            let ec = s.col
+            let _ = s.advance()
+            tokens.push({
+              kind: PipeGt,
+              span: {
+                start_line: sl,
+                start_col: sc,
+                end_line: sl,
+                end_col: ec,
+              },
+            })
+          }
           _ =>
             tokens.push({
               kind: Pipe,
@@ -613,9 +626,22 @@ pub fn tokenize(source : String) -> LexResult {
               },
             })
           }
+          Some('>') => {
+            let ec = s.col
+            let _ = s.advance()
+            tokens.push({
+              kind: BangGt,
+              span: {
+                start_line: sl,
+                start_col: sc,
+                end_line: sl,
+                end_col: ec,
+              },
+            })
+          }
           _ =>
             s.add_error(
-              "unexpected `!` (expected `!=` or `!~`)", sl, sc, sl, sc,
+              "unexpected `!` (expected `!=`, `!~`, or `!>`)", sl, sc, sl, sc,
             )
         }
       }
@@ -724,11 +750,37 @@ pub fn tokenize(source : String) -> LexResult {
         })
       }
       Some('-') => {
-        let _ = s.advance()
-        tokens.push({
-          kind: Minus,
-          span: { start_line: sl, start_col: sc, end_line: sl, end_col: sc, },
-        })
+        let is_flag = s.pos + 2 < s.chars.length() &&
+          s.chars[s.pos + 1] == '-' &&
+          is_alpha(s.chars[s.pos + 2])
+        if is_flag {
+          let _ = s.advance()
+          let _ = s.advance()
+          let mut el = sl
+          let mut ec = sc + 1
+          let fbuf = StringBuilder()
+          while !s.is_eof() {
+            match s.peek() {
+              Some(c) if is_ident_continue(c) || c == '-' => {
+                el = s.line
+                ec = s.col
+                let _ = s.advance()
+                fbuf.write_char(c)
+              }
+              _ => break
+            }
+          }
+          tokens.push({
+            kind: Flag(fbuf.to_string()),
+            span: { start_line: sl, start_col: sc, end_line: el, end_col: ec, },
+          })
+        } else {
+          let _ = s.advance()
+          tokens.push({
+            kind: Minus,
+            span: { start_line: sl, start_col: sc, end_line: sl, end_col: sc, },
+          })
+        }
       }
       Some('*') => {
         let _ = s.advance()
@@ -804,6 +856,20 @@ pub fn tokenize(source : String) -> LexResult {
         let _ = s.advance()
         tokens.push({
           kind: Comma,
+          span: { start_line: sl, start_col: sc, end_line: sl, end_col: sc, },
+        })
+      }
+      Some(':') => {
+        let _ = s.advance()
+        tokens.push({
+          kind: Colon,
+          span: { start_line: sl, start_col: sc, end_line: sl, end_col: sc, },
+        })
+      }
+      Some('@') => {
+        let _ = s.advance()
+        tokens.push({
+          kind: At,
           span: { start_line: sl, start_col: sc, end_line: sl, end_col: sc, },
         })
       }

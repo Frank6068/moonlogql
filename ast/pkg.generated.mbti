@@ -25,6 +25,7 @@ pub(all) enum FilterValue {
   Number(Double)
   DurationNs(Int64)
   Bytes(Double)
+  Ip(String)
 }
 
 #derive(Eq, @debug.Debug)
@@ -44,6 +45,12 @@ pub(all) enum LabelCmpOp {
   Lte
   Gt
   Gte
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LabelDropItem {
+  Name(String)
+  Matcher(LabelFilterExpr)
 }
 
 #derive(Eq, @debug.Debug)
@@ -75,6 +82,8 @@ pub(all) enum LineFilterOp {
   NotContains
   Regex
   NotRegex
+  Pattern
+  NotPattern
 }
 pub fn LineFilterOp::to_logql(Self) -> String
 
@@ -83,6 +92,13 @@ pub(all) struct LogQuery {
   selector : StreamSelector
   stages : Array[PipelineStage]
   span : Span
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum MatchCard {
+  OneToOne
+  ManyToOne(Array[String])
+  OneToMany(Array[String])
 }
 
 #derive(Eq, @debug.Debug)
@@ -108,30 +124,45 @@ pub(all) enum MetricBinOp {
   Lte
   Gt
   Gte
+  And
+  Or
+  Unless
 }
 
 #derive(Eq, @debug.Debug)
 pub(all) enum MetricExpr {
   Number(Double, Span)
   RangeAgg(RangeAggOp, Double?, LogQuery, Int64, Int64?, Span)
+  RangeAggAt(RangeAggOp, Double?, LogQuery, Int64, Int64?, Int64, Span)
+  Subquery(RangeAggOp, Double?, MetricExpr, Int64, Int64?, Int64?, Int64?, Span)
   VectorAgg(VectorAggOp, Int32?, Grouping, MetricExpr, Span)
   Binary(MetricBinOp, Bool, MetricExpr, MetricExpr, Span)
+  BinaryMatch(MetricBinOp, Bool, VectorMatching, MetricExpr, MetricExpr, Span)
   UnaryNeg(MetricExpr, Span)
+  LabelReplace(MetricExpr, String, String, String, String, Span)
+  VectorFn(MetricExpr, Span)
+  Sort(MetricExpr, Bool, Span)
 }
 pub fn MetricExpr::span(Self) -> Span
 
 #derive(Eq, @debug.Debug)
 pub(all) enum PipelineStage {
   LineFilter(LineFilterOp, String, Span)
+  LineFilterIp(LineFilterOp, String, Span)
+  LineFilterOr(Array[PipelineStage], Span)
   JsonParser(Array[LabelMapping], Span)
   LogfmtParser(Array[LabelMapping], Span)
+  LogfmtFlagsParser(Bool, Bool, Array[LabelMapping], Span)
   PatternParser(String, Span)
   RegexpParser(String, Span)
+  Unpack(Span)
   LabelFilter(LabelFilterExpr, Span)
   LineFormat(String, Span)
   LabelFormat(Array[LabelMapping], Span)
   Drop(Array[String], Span)
+  DropExpr(Array[LabelDropItem], Span)
   Keep(Array[String], Span)
+  KeepExpr(Array[LabelDropItem], Span)
   Decolorize(Span)
   Unwrap(String, UnwrapConv, Span)
 }
@@ -147,12 +178,17 @@ pub fn Query::span(Self) -> Span
 pub(all) enum RangeAggOp {
   CountOverTime
   Rate
+  RateCounter
   BytesOverTime
   BytesRate
   SumOverTime
   AvgOverTime
   MinOverTime
   MaxOverTime
+  FirstOverTime
+  LastOverTime
+  StdvarOverTime
+  StddevOverTime
   QuantileOverTime
   AbsentOverTime
 }
@@ -191,10 +227,18 @@ pub(all) enum VectorAggOp {
   Max
   Topk
   Bottomk
+  ApproxTopk
   Stdvar
   Stddev
 }
 pub fn VectorAggOp::to_logql(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct VectorMatching {
+  on : Bool
+  labels : Array[String]
+  card : MatchCard
+}
 
 // Type aliases
 

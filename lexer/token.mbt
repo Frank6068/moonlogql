@@ -4,6 +4,7 @@
 pub(all) enum TokenKind {
   // Literals & Identifiers
   Ident(String)
+  Flag(String) // e.g. --strict, --keep-empty
   Str(String)
   RawStr(String)
   Number(Double, String)
@@ -13,8 +14,10 @@ pub(all) enum TokenKind {
   // Operators
   PipeEq // |=
   PipeTilde // |~
+  PipeGt // |>
   BangEq // !=
   BangTilde // !~
+  BangGt // !>
   EqTilde // =~
   EqEq // ==
   Eq // =
@@ -29,6 +32,8 @@ pub(all) enum TokenKind {
   Slash // /
   Percent // %
   Caret // ^
+  At // @
+  Colon // :
 
   // Delimiters
   LBrace // {
@@ -54,6 +59,7 @@ pub(all) struct Token {
 pub fn TokenKind::describe(self : TokenKind) -> String {
   match self {
     Ident(s) => "`\{s}`"
+    Flag(s) => "`--\{s}`"
     Str(s) => "\"\{s}\""
     RawStr(s) => "`\{s}`"
     Number(_, raw) => "number `\{raw}`"
@@ -61,8 +67,10 @@ pub fn TokenKind::describe(self : TokenKind) -> String {
     ByteSize(_, raw) => "byte size `\{raw}`"
     PipeEq => "`|=`"
     PipeTilde => "`|~`"
+    PipeGt => "`|>`"
     BangEq => "`!=`"
     BangTilde => "`!~`"
+    BangGt => "`!>`"
     EqTilde => "`=~`"
     EqEq => "`==`"
     Eq => "`=`"
@@ -77,6 +85,8 @@ pub fn TokenKind::describe(self : TokenKind) -> String {
     Slash => "`/`"
     Percent => "`%`"
     Caret => "`^`"
+    At => "`@`"
+    Colon => "`:`"
     LBrace => "`{`"
     RBrace => "`}`"
     LParen => "`(`"

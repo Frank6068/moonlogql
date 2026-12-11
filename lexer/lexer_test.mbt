@@ -162,7 +162,7 @@ test "tokenize reports invalid duration unit" {
 
 ///|
 test "tokenize reports unexpected character" {
-  let res = @lexer.tokenize("@bad")
+  let res = @lexer.tokenize("$bad")
   assert_eq(res.diagnostics.length(), 1)
   assert_eq(res.diagnostics[0].phase, "lexer")
 }
@@ -242,4 +242,148 @@ test "tokenize rejects newline inside double-quoted string" {
   let res = @lexer.tokenize(src)
   assert_true(!res.diagnostics.is_empty())
   assert_eq(res.diagnostics[0].phase, "lexer")
+}
+
+///|
+test "tokenize Loki v3 pattern line filters flags colon and at" {
+  let res = @lexer.tokenize("|> !> --strict --keep-empty : @")
+  assert_true(res.diagnostics.is_empty())
+  let kinds = res.tokens.map(fn(t) { t.kind })
+  assert_eq(kinds, [
+    PipeGt,
+    BangGt,
+    Flag("strict"),
+    Flag("keep-empty"),
+    Colon,
+    At,
+    Eof,
+  ])
+}
+
+///|
+test "tokenize preserves double unary minus on numbers vs flags" {
+  let res = @lexer.tokenize("--5 --strict")
+  assert_true(res.diagnostics.is_empty())
+  let kinds = res.tokens.map(fn(t) { t.kind })
+  assert_eq(kinds, [Minus, Minus, Number(5.0, "5"), Flag("strict"), Eof])
+}
+
+///|
+test "token describe covers Loki v3 tokens" {
+  assert_eq(@lexer.TokenKind::PipeGt.describe(), "`|>`")
+  assert_eq(@lexer.TokenKind::BangGt.describe(), "`!>`")
+  assert_eq(@lexer.TokenKind::Flag("strict").describe(), "`--strict`")
+  assert_eq(@lexer.TokenKind::At.describe(), "`@`")
+  assert_eq(@lexer.TokenKind::Colon.describe(), "`:`")
+}
+
+///|
+test "tokenize handles consecutive punctuation without spaces" {
+  let res = @lexer.tokenize("rate({a=\"1\"}[5m])[10m:1m]")
+  assert_true(res.diagnostics.is_empty())
+  let kinds = res.tokens.map(fn(t) { t.kind })
+  assert_eq(kinds, [
+    Ident("rate"),
+    LParen,
+    LBrace,
+    Ident("a"),
+    Eq,
+    Str("1"),
+    RBrace,
+    LBracket,
+    Duration(300_000_000_000L, "5m"),
+    RBracket,
+    RParen,
+    LBracket,
+    Duration(600_000_000_000L, "10m"),
+    Colon,
+    Duration(60_000_000_000L, "1m"),
+    RBracket,
+    Eof,
+  ])
+}
+
+///|
+test "tokenize handles inline comments at end of query without newline" {
+  let res = @lexer.tokenize("{app=\"api\"} # trailing comment")
+  assert_true(res.diagnostics.is_empty())
+  assert_eq(res.tokens.length(), 6)
+}
+
+///|
+test "tokenize handles underscores and digits in label identifiers" {
+  let res = @lexer.tokenize("__error_details__ http_status_2xx _entry")
+  assert_true(res.diagnostics.is_empty())
+  assert_eq(res.tokens[0].kind, Ident("__error_details__"))
+  assert_eq(res.tokens[1].kind, Ident("http_status_2xx"))
+  assert_eq(res.tokens[2].kind, Ident("_entry"))
+}
+
+///|
+test "tokenize compound duration with days hours minutes seconds ms" {
+  let res = @lexer.tokenize("1d2h3m4s5ms")
+  assert_true(res.diagnostics.is_empty())
+  let expected = 86_400_000_000_000L +
+    7_200_000_000_000L +
+    180_000_000_000L +
+    4_000_000_000L +
+    5_000_000L
+  assert_eq(res.tokens[0].kind, Duration(expected, "1d2h3m4s5ms"))
+}
+
+///|
+test "tokenize tracks column numbers accurately after tabs and comments" {
+  let res = @lexer.tokenize("  {a=\"1\"}")
+  assert_eq(res.tokens[0].span.start_col, 3)
+  assert_eq(res.tokens[1].span.start_col, 4)
+}
+
+///|
+test "tokenize handles empty double-quoted and backtick strings" {
+  let res = @lexer.tokenize("\"\" ``")
+  assert_true(res.diagnostics.is_empty())
+  assert_eq(res.tokens[0].kind, Str(""))
+  assert_eq(res.tokens[1].kind, RawStr(""))
+}
+
+///|
+test "tokenize reports unterminated escape at end of input" {
+  let res = @lexer.tokenize("\"abc\\")
+  assert_true(!res.diagnostics.is_empty())
+  assert_eq(res.diagnostics[0].phase, "lexer")
+}
+
+///|
+test "tokenize handles decimal byte sizes and zero duration" {
+  let res = @lexer.tokenize("0s 0.5KiB 1.5MiB")
+  assert_true(res.diagnostics.is_empty())
+  assert_eq(res.tokens[0].kind, Duration(0L, "0s"))
+  assert_eq(res.tokens[1].kind, ByteSize(512.0, "0.5KiB"))
+  assert_eq(res.tokens[2].kind, ByteSize(1_572_864.0, "1.5MiB"))
+}
+
+///|
+test "tokenize differentiates minus from flag on identifier boundary" {
+  let res = @lexer.tokenize("a - b --strict -5")
+  assert_true(res.diagnostics.is_empty())
+  let kinds = res.tokens.map(fn(t) { t.kind })
+  assert_eq(kinds, [
+    Ident("a"),
+    Minus,
+    Ident("b"),
+    Flag("strict"),
+    Minus,
+    Number(5.0, "5"),
+    Eof,
+  ])
+}
+
+///|
+test "token describe covers all comparison and set punctuation" {
+  assert_eq(@lexer.TokenKind::EqEq.describe(), "`==`")
+  assert_eq(@lexer.TokenKind::BangEq.describe(), "`!=`")
+  assert_eq(@lexer.TokenKind::Lte.describe(), "`<=`")
+  assert_eq(@lexer.TokenKind::Gte.describe(), "`>=`")
+  assert_eq(@lexer.TokenKind::Caret.describe(), "`^`")
+  assert_eq(@lexer.TokenKind::Percent.describe(), "`%`")
 }

@@ -31,6 +31,7 @@ pub(all) struct Token {
 #derive(Eq, @debug.Debug)
 pub(all) enum TokenKind {
   Ident(String)
+  Flag(String)
   Str(String)
   RawStr(String)
   Number(Double, String)
@@ -38,8 +39,10 @@ pub(all) enum TokenKind {
   ByteSize(Double, String)
   PipeEq
   PipeTilde
+  PipeGt
   BangEq
   BangTilde
+  BangGt
   EqTilde
   EqEq
   Eq
@@ -54,6 +57,8 @@ pub(all) enum TokenKind {
   Slash
   Percent
   Caret
+  At
+  Colon
   LBrace
   RBrace
   LParen

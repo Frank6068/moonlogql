@@ -63,13 +63,15 @@ pub(all) struct StreamSelector {
 }
 
 ///|
-/// Log line filter operator (`|=`, `!=`, `|~`, `!~`).
+/// Log line filter operator (`|=`, `!=`, `|~`, `!~`, `|>`, `!>`).
 #derive(Eq, Debug)
 pub(all) enum LineFilterOp {
   Contains // |=
   NotContains // !=
   Regex // |~
   NotRegex // !~
+  Pattern // |>
+  NotPattern // !>
 }
 
 ///|
@@ -94,6 +96,7 @@ pub(all) enum FilterValue {
   Number(Double)
   DurationNs(Int64)
   Bytes(Double)
+  Ip(String)
 }
 
 ///|
@@ -126,19 +129,33 @@ pub(all) struct LabelMapping {
 }
 
 ///|
+/// Item in a matcher-capable `| drop` or `| keep` stage (Loki v3).
+#derive(Eq, Debug)
+pub(all) enum LabelDropItem {
+  Name(String)
+  Matcher(LabelFilterExpr)
+}
+
+///|
 /// A single LogQL log pipeline stage following a `{...}` stream selector.
 #derive(Eq, Debug)
 pub(all) enum PipelineStage {
   LineFilter(LineFilterOp, String, Span)
+  LineFilterIp(LineFilterOp, String, Span)
+  LineFilterOr(Array[PipelineStage], Span)
   JsonParser(Array[LabelMapping], Span)
   LogfmtParser(Array[LabelMapping], Span)
+  LogfmtFlagsParser(Bool, Bool, Array[LabelMapping], Span) // strict, keep_empty, mappings
   PatternParser(String, Span)
   RegexpParser(String, Span)
+  Unpack(Span)
   LabelFilter(LabelFilterExpr, Span)
   LineFormat(String, Span)
   LabelFormat(Array[LabelMapping], Span)
   Drop(Array[String], Span)
+  DropExpr(Array[LabelDropItem], Span)
   Keep(Array[String], Span)
+  KeepExpr(Array[LabelDropItem], Span)
   Decolorize(Span)
   Unwrap(String, UnwrapConv, Span)
 }
@@ -158,18 +175,23 @@ pub(all) struct LogQuery {
 pub(all) enum RangeAggOp {
   CountOverTime
   Rate
+  RateCounter
   BytesOverTime
   BytesRate
   SumOverTime
   AvgOverTime
   MinOverTime
   MaxOverTime
+  FirstOverTime
+  LastOverTime
+  StdvarOverTime
+  StddevOverTime
   QuantileOverTime
   AbsentOverTime
 }
 
 ///|
-/// LogQL vector aggregation operator (`sum`, `avg`, `count`, `min`, `max`, `topk`, `bottomk`, `stdvar`, `stddev`).
+/// LogQL vector aggregation operator (`sum`, `avg`, `count`, `min`, `max`, `topk`, `bottomk`, `approx_topk`, `stdvar`, `stddev`).
 #derive(Eq, Debug)
 pub(all) enum VectorAggOp {
   Sum
@@ -179,6 +201,7 @@ pub(all) enum VectorAggOp {
   Max
   Topk
   Bottomk
+  ApproxTopk
   Stdvar
   Stddev
 }
@@ -193,7 +216,7 @@ pub(all) enum Grouping {
 }
 
 ///|
-/// Binary operator for metric expressions.
+/// Binary operator for metric expressions (arithmetic, comparisons, and logical set ops).
 #derive(Eq, Debug)
 pub(all) enum MetricBinOp {
   Add
@@ -208,6 +231,27 @@ pub(all) enum MetricBinOp {
   Lte
   Gt
   Gte
+  And
+  Or
+  Unless
+}
+
+///|
+/// Cardinality modifier for vector-to-vector binary matching (`group_left` / `group_right`).
+#derive(Eq, Debug)
+pub(all) enum MatchCard {
+  OneToOne
+  ManyToOne(Array[String]) // group_left(include_labels...)
+  OneToMany(Array[String]) // group_right(include_labels...)
+}
+
+///|
+/// Vector matching clause on binary metric operators (`on(...)` / `ignoring(...)` + `group_left` / `group_right`).
+#derive(Eq, Debug)
+pub(all) struct VectorMatching {
+  on : Bool // true = on(...), false = ignoring(...)
+  labels : Array[String]
+  card : MatchCard
 }
 
 ///|
@@ -216,9 +260,15 @@ pub(all) enum MetricBinOp {
 pub(all) enum MetricExpr {
   Number(Double, Span)
   RangeAgg(RangeAggOp, Double?, LogQuery, Int64, Int64?, Span) // op, quantile?, log_query, range_ns, offset_ns?, span
+  RangeAggAt(RangeAggOp, Double?, LogQuery, Int64, Int64?, Int64, Span) // op, quantile?, log_query, range_ns, offset_ns?, at_ns, span
+  Subquery(RangeAggOp, Double?, MetricExpr, Int64, Int64?, Int64?, Int64?, Span) // op, quantile?, inner, range_ns, step_ns?, offset_ns?, at_ns?, span
   VectorAgg(VectorAggOp, Int32?, Grouping, MetricExpr, Span) // op, k?, grouping, inner, span
   Binary(MetricBinOp, Bool, MetricExpr, MetricExpr, Span) // op, bool_mod, lhs, rhs, span
+  BinaryMatch(MetricBinOp, Bool, VectorMatching, MetricExpr, MetricExpr, Span) // op, bool_mod, matching, lhs, rhs, span
   UnaryNeg(MetricExpr, Span)
+  LabelReplace(MetricExpr, String, String, String, String, Span) // inner, dst, replacement, src, regex, span
+  VectorFn(MetricExpr, Span) // vector(scalar_expr)
+  Sort(MetricExpr, Bool, Span) // inner, descending, span
 }
 
 ///|
@@ -235,9 +285,15 @@ pub fn MetricExpr::span(self : MetricExpr) -> Span {
   match self {
     Number(_, s)
     | RangeAgg(_, _, _, _, _, s)
+    | RangeAggAt(_, _, _, _, _, _, s)
+    | Subquery(_, _, _, _, _, _, _, s)
     | VectorAgg(_, _, _, _, s)
     | Binary(_, _, _, _, s)
-    | UnaryNeg(_, s) => s
+    | BinaryMatch(_, _, _, _, _, s)
+    | UnaryNeg(_, s)
+    | LabelReplace(_, _, _, _, _, s)
+    | VectorFn(_, s)
+    | Sort(_, _, s) => s
   }
 }
 
@@ -269,6 +325,8 @@ pub fn LineFilterOp::to_logql(self : LineFilterOp) -> String {
     NotContains => "!="
     Regex => "|~"
     NotRegex => "!~"
+    Pattern => "|>"
+    NotPattern => "!>"
   }
 }
 
@@ -296,12 +354,17 @@ pub fn RangeAggOp::to_logql(self : RangeAggOp) -> String {
   match self {
     CountOverTime => "count_over_time"
     Rate => "rate"
+    RateCounter => "rate_counter"
     BytesOverTime => "bytes_over_time"
     BytesRate => "bytes_rate"
     SumOverTime => "sum_over_time"
     AvgOverTime => "avg_over_time"
     MinOverTime => "min_over_time"
     MaxOverTime => "max_over_time"
+    FirstOverTime => "first_over_time"
+    LastOverTime => "last_over_time"
+    StdvarOverTime => "stdvar_over_time"
+    StddevOverTime => "stddev_over_time"
     QuantileOverTime => "quantile_over_time"
     AbsentOverTime => "absent_over_time"
   }
@@ -318,6 +381,7 @@ pub fn VectorAggOp::to_logql(self : VectorAggOp) -> String {
     Max => "max"
     Topk => "topk"
     Bottomk => "bottomk"
+    ApproxTopk => "approx_topk"
     Stdvar => "stdvar"
     Stddev => "stddev"
   }
