@@ -219,3 +219,28 @@ test "compile_re2 negated bracket with trailing hyphen" {
   assert_true(re.is_match("123"))
   assert_false(re.is_match("abc-def"))
 }
+
+///|
+test "translate_re2 preserves non-shorthand escape inside bracket class" {
+  let tr = @re2.translate_re2("[\\.\\-]+")
+  assert_eq(tr.pattern, "[\\.\\-]+")
+  let re = @re2.compile_re2("[\\.\\-]+").unwrap()
+  assert_true(re.is_match(".-."))
+}
+
+///|
+test "extract_named omits unmatched optional named group" {
+  let re = @re2.compile_re2("(?P<a>foo)(?:-(?P<b>bar))?").unwrap()
+  assert_eq(re.extract_named("foo"), Some([("a", "foo")]))
+  assert_eq(re.extract_named("foo-bar"), Some([("a", "foo"), ("b", "bar")]))
+}
+
+///|
+test "expand_match supports braced named group and handles missing/empty keys" {
+  let re = @re2.compile_re2_full("(?P<svc>[a-z]+)(?:-(?P<env>[a-z]+))?").unwrap()
+  assert_eq(
+    re.expand_match("api-prod", "${svc}:${env}:${99}:${}:${missing}:$missing"),
+    Some("api:prod::::"),
+  )
+  assert_eq(re.expand_match("api", "${svc}:${env}"), Some("api:"))
+}

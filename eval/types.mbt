@@ -1,30 +1,52 @@
 ///|
-/// Lexicographical string comparison (character-by-character by Unicode scalar value).
+/// Lexicographical string comparison (character-by-character by Unicode scalar value,
+/// zero-allocation UTF-16 decoder).
 /// Note: MoonBit's built-in `String::compare` uses shortlex order; LogQL canonical label sets
 /// require deterministic lexicographical ordering.
 pub fn lex_compare_string(a : String, b : String) -> Int32 {
-  let ac : Array[Char] = []
-  for ch in a {
-    ac.push(ch)
-  }
-  let bc : Array[Char] = []
-  for ch in b {
-    bc.push(ch)
-  }
-  let n = if ac.length() < bc.length() { ac.length() } else { bc.length() }
-  for i = 0; i < n; i = i + 1 {
-    let ca = ac[i].to_int()
-    let cb = bc[i].to_int()
+  let alen = a.length()
+  let blen = b.length()
+  let mut ia = 0
+  let mut ib = 0
+  while ia < alen && ib < blen {
+    let ua = a[ia].to_int()
+    let ca = if ua >= 0xD800 && ua <= 0xDBFF && ia + 1 < alen {
+      let la = a[ia + 1].to_int()
+      if la >= 0xDC00 && la <= 0xDFFF {
+        ia = ia + 2
+        0x10000 + ((ua - 0xD800) << 10) + (la - 0xDC00)
+      } else {
+        ia = ia + 1
+        ua
+      }
+    } else {
+      ia = ia + 1
+      ua
+    }
+    let ub = b[ib].to_int()
+    let cb = if ub >= 0xD800 && ub <= 0xDBFF && ib + 1 < blen {
+      let lb = b[ib + 1].to_int()
+      if lb >= 0xDC00 && lb <= 0xDFFF {
+        ib = ib + 2
+        0x10000 + ((ub - 0xD800) << 10) + (lb - 0xDC00)
+      } else {
+        ib = ib + 1
+        ub
+      }
+    } else {
+      ib = ib + 1
+      ub
+    }
     if ca < cb {
       return -1
     } else if ca > cb {
       return 1
     }
   }
-  if ac.length() < bc.length() {
-    -1
-  } else if ac.length() > bc.length() {
+  if ia < alen {
     1
+  } else if ib < blen {
+    -1
   } else {
     0
   }

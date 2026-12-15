@@ -179,3 +179,23 @@ test "facade full SRE pipeline decolorize logfmt drop unwrap quantile" {
     _ => fail("expected Vector")
   }
 }
+
+///|
+test "facade validate reports syntax error and prepare compiles reusable plan" {
+  assert_false(@moonlogql.validate("{env=\"prod\"").is_empty())
+  let eng = @moonlogql.new_engine()
+  let t0 : Int64 = 1_700_000_000_000_000_000L
+  eng.add_entry({ "app": "checkout" }, t0 + 1_000_000_000L, "status=500")
+  let pq = @moonlogql.prepare(
+    "count_over_time({app=\"checkout\"} |= \"500\" [1m])",
+  ).unwrap()
+  assert_true(pq.is_metric())
+  let out = eng.exec(pq, at_ns=t0 + 10_000_000_000L)
+  match out.result.unwrap() {
+    Vector(vs) => {
+      assert_eq(vs.length(), 1)
+      assert_eq(vs[0].value, 1.0)
+    }
+    _ => fail("expected Vector")
+  }
+}

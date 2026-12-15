@@ -762,6 +762,35 @@ fn format_float_fixed(v : Double, prec : Int32) -> String {
 }
 
 ///|
+fn format_int_hex(n : Int64, upper : Bool) -> String {
+  if n == 0L {
+    return "0"
+  }
+  let neg = n < 0L
+  let mut v = if neg { -n } else { n }
+  let digits : Array[Char] = []
+  let base_alpha = if upper { 65 } else { 97 }
+  while v > 0L {
+    let d = (v % 16L).to_int()
+    let ch = if d < 10 {
+      (48 + d).to_char().unwrap()
+    } else {
+      (base_alpha + d - 10).to_char().unwrap()
+    }
+    digits.push(ch)
+    v = v / 16L
+  }
+  let buf = StringBuilder()
+  if neg {
+    buf.write_char('-')
+  }
+  for i = digits.length() - 1; i >= 0; i = i - 1 {
+    buf.write_char(digits[i])
+  }
+  buf.to_string()
+}
+
+///|
 fn eval_printf(fmt : String, args : Array[TVal]) -> String {
   let cs : Array[Char] = []
   for ch in fmt {
@@ -817,6 +846,8 @@ fn eval_printf(fmt : String, args : Array[TVal]) -> String {
           's' | 'v' => tval_to_string(arg)
           'q' => "\"\{escape_quoted(tval_to_string(arg))}\""
           'd' => tval_to_int(arg).to_string()
+          'x' => format_int_hex(tval_to_int(arg), false)
+          'X' => format_int_hex(tval_to_int(arg), true)
           'f' =>
             if prec >= 0 {
               format_float_fixed(tval_to_float(arg), prec)

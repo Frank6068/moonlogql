@@ -387,3 +387,28 @@ test "token describe covers all comparison and set punctuation" {
   assert_eq(@lexer.TokenKind::Caret.describe(), "`^`")
   assert_eq(@lexer.TokenKind::Percent.describe(), "`%`")
 }
+
+///|
+test "token describe covers remaining delimiter and regex operators" {
+  assert_eq(@lexer.TokenKind::Str("ok").describe(), "\"ok\"")
+  assert_eq(@lexer.TokenKind::PipeTilde.describe(), "`|~`")
+  assert_eq(@lexer.TokenKind::BangTilde.describe(), "`!~`")
+  assert_eq(@lexer.TokenKind::EqTilde.describe(), "`=~`")
+  assert_eq(@lexer.TokenKind::Eq.describe(), "`=`")
+  assert_eq(@lexer.TokenKind::Gt.describe(), "`>`")
+  assert_eq(@lexer.TokenKind::Pipe.describe(), "`|`")
+  assert_eq(@lexer.TokenKind::RBrace.describe(), "`}`")
+  assert_eq(@lexer.TokenKind::Comma.describe(), "`,`")
+}
+
+///|
+test "tokenize edge cases: unterminated raw string, invalid duration, scientific exponent" {
+  let r1 = @lexer.tokenize("`unterminated")
+  assert_false(r1.diagnostics.is_empty())
+  let r2 = @lexer.tokenize("\"unterminated")
+  assert_false(r2.diagnostics.is_empty())
+  assert_eq(@lexer.parse_duration_ns("10x"), None)
+  let r3 = @lexer.tokenize("1e+3 1e-2 1e2")
+  assert_true(r3.diagnostics.is_empty())
+  assert_eq(r3.tokens[0].kind, Number(1000.0, "1e+3"))
+}

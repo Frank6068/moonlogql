@@ -716,6 +716,21 @@ priv struct PipelineOutput {
 }
 
 ///|
+fn is_compiled_line_filter(stage : CompiledStage) -> Bool {
+  match stage {
+    LineContains(_)
+    | LineNotContains(_)
+    | LineRegex(_)
+    | LineNotRegex(_)
+    | LinePattern(_)
+    | LineNotPattern(_)
+    | LineIp(_, _)
+    | LineOr(_) => true
+    _ => false
+  }
+}
+
+///|
 fn eval_compiled_pipeline_entry(
   entry : LogEntry,
   base_labels : Map[String, String],
@@ -724,6 +739,15 @@ fn eval_compiled_pipeline_entry(
   eval_ts : Int64,
 ) -> PipelineOutput? {
   let mut line = entry.line
+  // Fast-path: evaluate leading line filters before cloning label maps or structured metadata.
+  let mut stage_idx = 0
+  let total_stages = stages.length()
+  while stage_idx < total_stages && is_compiled_line_filter(stages[stage_idx]) {
+    if !eval_compiled_line_filter(stages[stage_idx], line) {
+      return None
+    }
+    stage_idx = stage_idx + 1
+  }
   let labels = clone_labels(base_labels)
   // Loki v3: merge Structured Metadata into entry labels after stream selection
   for mk, mv in structured_meta {
@@ -731,7 +755,8 @@ fn eval_compiled_pipeline_entry(
   }
   let mut unwrapped : Double? = None
 
-  for stage in stages {
+  for idx = stage_idx; idx < total_stages; idx = idx + 1 {
+    let stage = stages[idx]
     match stage {
       LineContains(_)
       | LineNotContains(_)
