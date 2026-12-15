@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MoonLogQL Playground — Grafana Loki v3.7.11 LogQL in MoonBit</title>
+  <style>
+    :root {
+      --bg: #0f1219;
+      --surface: #171c26;
+      --surface-2: #1f2633;
+      --border: #2c3548;
+      --text: #e6edf7;
+      --muted: #8b98b1;
+      --accent: #f59e0b;
+      --accent-soft: rgba(245, 158, 11, 0.14);
+      --ok: #22c55e;
+      --err: #ef4444;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 24px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .logo {
+      width: 36px;
+      height: 36px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #f59e0b, #ea580c);
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      color: #0f1219;
+      font-size: 16px;
+    }
+    .brand h1 { margin: 0; font-size: 18px; font-weight: 700; }
+    .brand p { margin: 0; font-size: 12px; color: var(--muted); }
+    .badges { display: flex; gap: 8px; flex-wrap: wrap; }
+    .badge {
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-family: var(--mono);
+    }
+    .badge.ok { color: var(--ok); border-color: rgba(34, 197, 94, 0.4); }
+    .badge.err { color: var(--err); border-color: rgba(239, 68, 68, 0.4); }
+    main {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 20px 24px 40px;
+      display: grid;
+      gap: 18px;
+    }
+    .presets {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .presets-label {
+      font-size: 12px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-right: 4px;
+    }
+    .preset-btn {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .preset-btn:hover, .preset-btn.active {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: #fde68a;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .card-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .query-bar {
+      padding: 14px;
+      display: grid;
+      gap: 10px;
+    }
+    textarea {
+      width: 100%;
+      background: #0b0e14;
+      color: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-family: var(--mono);
+      font-size: 13px;
+      resize: vertical;
+      outline: none;
+    }
+    textarea:focus { border-color: var(--accent); }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .mode-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    select, input[type="text"] {
+      background: #0b0e14;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+    .run-btn {
+      background: var(--accent);
+      color: #111827;
+      border: none;
+      border-radius: 6px;
+      padding: 8px 18px;
+      font-weight: 700;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .run-btn:hover { filter: brightness(1.08); }
+    .run-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .status-line {
+      font-family: var(--mono);
+      font-size: 12px;
+      padding: 8px 12px;
+      border-radius: 6px;
+      background: #0b0e14;
+      border: 1px solid var(--border);
+    }
+    .status-line.ok { border-color: rgba(34, 197, 94, 0.45); color: #86efac; }
+    .status-line.err { border-color: rgba(239, 68, 68, 0.5); color: #fca5a5; }
+    .split {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 18px;
+    }
+    @media (max-width: 920px) {
+      .split { grid-template-columns: 1fr; }
+    }
+    .tabs { display: flex; gap: 6px; }
+    .tab {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 4px 10px;
+      border-radius: 5px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .tab.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: #fde68a;
+    }
+    pre {
+      margin: 0;
+      padding: 14px;
+      min-height: 360px;
+      max-height: 540px;
+      overflow: auto;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      background: #0b0e14;
+      color: #e2e8f0;
+    }
+    .range-fields {
+      display: none;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .range-fields.show { display: flex; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="logo">LQ</div>
+      <div>
+        <h1>MoonLogQL Interactive Playground</h1>
+        <p>100% Client-Side Grafana Loki v3.7.11 LogQL Engine Compiled from Pure MoonBit</p>
+      </div>
+    </div>
+    <div class="badges">
+      <span id="engine-badge" class="badge">Loading MoonBit ESM engine...</span>
+      <span id="timing-badge" class="badge">0.00 ms</span>
+    </div>
+  </header>
+
+  <main>
+    <div class="presets">
+      <span class="presets-label">SRE Presets:</span>
+      <button class="preset-btn active" data-preset="0">1. Structured Metadata + IP + Template</button>
+      <button class="preset-btn" data-preset="1">2. Region Error Count (Vector)</button>
+      <button class="preset-btn" data-preset="2">3. P95 Unwrapped Latency</button>
+      <button class="preset-btn" data-preset="3">4. ANSI Decolorize + Logfmt</button>
+      <button class="preset-btn" data-preset="4">5. Nginx Pattern + TopK</button>
+      <button class="preset-btn" data-preset="5">6. Rolling 1m Error Matrix (Range)</button>
+    </div>
+
+    <section class="card">
+      <div class="card-head">
+        <span>LogQL Query</span>
+        <span id="live-validation" class="badge">Validating...</span>
+      </div>
+      <div class="query-bar">
+        <textarea id="query-input" rows="3" spellcheck="false"></textarea>
+        <div class="controls">
+          <div class="mode-group">
+            <label>Mode:
+              <select id="mode-select">
+                <option value="instant">Instant Query (query)</option>
+                <option value="range">Range Matrix (query_range)</option>
+              </select>
+            </label>
+            <label id="at-wrap">at_ns:
+              <input id="at-ns" type="text" value="1700000120000000000" size="21" />
+            </label>
+          </div>
+          <button id="run-btn" class="run-btn" disabled>Run Query (Ctrl+Enter)</button>
+        </div>
+        <div id="range-fields" class="range-fields">
+          <label>start_ns: <input id="start-ns" type="text" value="1700000060000000000" size="21" /></label>
+          <label>end_ns: <input id="end-ns" type="text" value="1700000120000000000" size="21" /></label>
+          <label>step_ns: <input id="step-ns" type="text" value="30000000000" size="14" /></label>
+        </div>
+        <div id="status-line" class="status-line">Initializing MoonBit LogQL runtime...</div>
+      </div>
+    </section>
+
+    <section class="split">
+      <div class="card">
+        <div class="card-head">
+          <span>Input Dataset (Loki Push JSON + v3 Structured Metadata)</span>
+          <button id="reset-data-btn" class="tab">Reset Demo Data</button>
+        </div>
+        <div style="padding: 12px;">
+          <textarea id="dataset-input" rows="21" spellcheck="false"></textarea>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span>Query Output <span id="result-type-pill" class="badge" style="margin-left:6px;">-</span></span>
+          <div class="tabs">
+            <button class="tab active" data-view="pretty">Pretty</button>
+            <button class="tab" data-view="loki">Loki API JSON</button>
+          </div>
+        </div>
+        <pre id="output-pre">Waiting for engine...</pre>
+      </div>
+    </section>
+  </main>
+
+  <script type="module">
+    const PRESETS = [
+      {
+        mode: "instant",
+        query: '{env="prod", service="checkout"} |= "ERROR" | json | client_ip == ip("10.0.0.0/8") | line_format "[{{.trace_id}}] {{.status}} ({{.latency}}) {{.msg}}"',
+      },
+      {
+        mode: "instant",
+        query: 'sum by (region) (count_over_time({env="prod"} |= "ERROR" [5m]))',
+      },
+      {
+        mode: "instant",
+        query: 'quantile_over_time(0.95, {env="prod", service="checkout"} | json | keep service, latency | unwrap duration_seconds(latency) [5m])',
+      },
+      {
+        mode: "instant",
+        query: '{env="prod", service="auth"} | decolorize | logfmt | status >= 400 | line_format "{{.user | upper}} -> {{.status}} {{.msg}}"',
+      },
+      {
+        mode: "instant",
+        query: 'topk(2, sum by (path, status) (count_over_time({job="nginx"} | pattern `<ip> - <_> [<_>] "<method> <path> <_>" <status> <bytes>` | status >= 500 [5m])))',
+      },
+      {
+        mode: "range",
+        query: 'sum by (service) (count_over_time({env="prod"} |= "ERROR" [1m]))',
+      },
+    ];
+
+    const engineBadge = document.getElementById("engine-badge");
+    const timingBadge = document.getElementById("timing-badge");
+    const liveValidation = document.getElementById("live-validation");
+    const queryInput = document.getElementById("query-input");
+    const datasetInput = document.getElementById("dataset-input");
+    const modeSelect = document.getElementById("mode-select");
+    const atWrap = document.getElementById("at-wrap");
+    const rangeFields = document.getElementById("range-fields");
+    const atNs = document.getElementById("at-ns");
+    const startNs = document.getElementById("start-ns");
+    const endNs = document.getElementById("end-ns");
+    const stepNs = document.getElementById("step-ns");
+    const runBtn = document.getElementById("run-btn");
+    const resetDataBtn = document.getElementById("reset-data-btn");
+    const statusLine = document.getElementById("status-line");
+    const resultTypePill = document.getElementById("result-type-pill");
+    const outputPre = document.getElementById("output-pre");
+
+    let api = null;
+    let activeView = "pretty";
+    let lastResponse = null;
+
+    function syncModeUI() {
+      const isRange = modeSelect.value === "range";
+      rangeFields.classList.toggle("show", isRange);
+      atWrap.style.display = isRange ? "none" : "inline";
+    }
+
+    function renderOutput() {
+      if (!lastResponse) return;
+      if (!lastResponse.ok) {
+        resultTypePill.textContent = "error";
+        const diags = (lastResponse.diagnostics || []).map(d => d.formatted).join("\n");
+        outputPre.textContent = [lastResponse.error || "Query failed", diags].filter(Boolean).join("\n\n");
+        return;
+      }
+      resultTypePill.textContent = lastResponse.result_type;
+      if (activeView === "pretty") {
+        outputPre.textContent = lastResponse.pretty;
+      } else {
+        outputPre.textContent = JSON.stringify(lastResponse.loki, null, 2);
+      }
+    }
+
+    function runLiveValidation() {
+      if (!api) return;
+      const res = JSON.parse(api.validate_query(queryInput.value));
+      if (res.ok) {
+        liveValidation.textContent = res.is_metric ? "Valid Metric Query" : "Valid Log Pipeline";
+        liveValidation.className = "badge ok";
+      } else {
+        liveValidation.textContent = `${res.diagnostics.length} Diagnostic(s)`;
+        liveValidation.className = "badge err";
+      }
+    }
+
+    function execute() {
+      if (!api) return;
+      const t0 = performance.now();
+      const raw = modeSelect.value === "range"
+        ? api.run_query_range(datasetInput.value, queryInput.value, startNs.value, endNs.value, stepNs.value)
+        : api.run_query(datasetInput.value, queryInput.value, atNs.value);
+      const elapsed = performance.now() - t0;
+      timingBadge.textContent = `${elapsed.toFixed(2)} ms`;
+      lastResponse = JSON.parse(raw);
+      if (lastResponse.ok) {
+        statusLine.className = "status-line ok";
+        statusLine.textContent = `OK — ingested ${lastResponse.streams_loaded} streams / ${lastResponse.entries_loaded} entries -> resultType=${lastResponse.result_type}`;
+      } else {
+        statusLine.className = "status-line err";
+        const firstMsg = lastResponse.diagnostics?.[0]?.formatted || lastResponse.error;
+        statusLine.textContent = `Error: ${firstMsg}`;
+      }
+      renderOutput();
+    }
+
+    async function loadEngine() {
+      try {
+        try {
+          api = await import("./moonlogql_engine.mjs");
+        } catch {
+          api = await import("../_build/js/release/build/web_api/web_api.js");
+        }
+        engineBadge.textContent = `MoonBit Engine v${api.version()}`;
+        engineBadge.className = "badge ok";
+        datasetInput.value = api.demo_dataset();
+        queryInput.value = PRESETS[0].query;
+        runBtn.disabled = false;
+        runLiveValidation();
+        execute();
+      } catch (err) {
+        engineBadge.textContent = "Bundle Not Built";
+        engineBadge.className = "badge err";
+        statusLine.className = "status-line err";
+        statusLine.textContent =
+          "Could not load MoonBit JS ESM bundle. Run `moon build --target js --release` (or `./scripts/build_web.sh`) and serve over HTTP.";
+        outputPre.textContent = String(err);
+      }
+    }
+
+    document.querySelectorAll(".preset-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        const p = PRESETS[Number(btn.dataset.preset)];
+        modeSelect.value = p.mode;
+        syncModeUI();
+        queryInput.value = p.query;
+        runLiveValidation();
+        execute();
+      });
+    });
+
+    document.querySelectorAll(".tab[data-view]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab[data-view]").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        activeView = btn.dataset.view;
+        renderOutput();
+      });
+    });
+
+    modeSelect.addEventListener("change", () => { syncModeUI(); execute(); });
+    queryInput.addEventListener("input", runLiveValidation);
+    queryInput.addEventListener("keydown", e => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") execute();
+    });
+    runBtn.addEventListener("click", execute);
+    resetDataBtn.addEventListener("click", () => {
+      if (api) {
+        datasetInput.value = api.demo_dataset();
+        execute();
+      }
+    });
+
+    syncModeUI();
+    loadEngine();
+  </script>
+</body>
+</html>

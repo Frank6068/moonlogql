@@ -1,0 +1,21 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "Frank6068/moonlogql/web_api"
+
+// Values
+pub fn demo_dataset() -> String
+
+pub fn run_query(String, String, String) -> String
+
+pub fn run_query_range(String, String, String, String, String) -> String
+
+pub fn validate_query(String) -> String
+
+pub fn version() -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

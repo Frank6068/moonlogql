@@ -1,0 +1,9 @@
+import {
+  "Frank6068/moonlogql",
+}
+
+pkgtype(kind: "foreign_library")
+
+options(
+  link: { "js": { "format": "esm" } },
+)
