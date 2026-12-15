@@ -26,7 +26,7 @@ pub using @eval {
 ///|
 /// Return the semantic version of `Frank6068/moonlogql`.
 pub fn version() -> String {
-  "0.1.0"
+  "0.2.0"
 }
 
 ///|

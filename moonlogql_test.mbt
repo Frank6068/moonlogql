@@ -1,6 +1,6 @@
 ///|
 test "facade version and parse" {
-  assert_eq(@moonlogql.version(), "0.1.0")
+  assert_eq(@moonlogql.version(), "0.2.0")
   assert_true(@moonlogql.parse("{env=\"prod\"} | json | status >= 500").is_ok())
   assert_false(@moonlogql.parse("{env=\"prod\"").is_ok())
 }

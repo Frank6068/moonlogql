@@ -29,18 +29,35 @@ jobs:
         run: |
           moon update
 
-      - name: moon check
-        run: moon check --deny-warn
+      - name: moon check (all targets, deny warnings)
+        run: moon check --deny-warn --target all
 
       - name: format diff
         run: |
           moon fmt
           git diff --exit-code
 
-      - name: moon test
+      - name: moon build (all targets)
+        run: |
+          moon build --target all
+
+      - name: moon test (debug, all targets)
         run: |
           moon test --target all
 
-      - name: moon test --release
+      - name: moon test (release, all targets)
         run: |
           moon test --target all --release
+
+      - name: runnable CLI demo (wasm)
+        run: |
+          moon run cmd/main --target wasm
+
+      - name: JS/ESM foreign_library release build & Node.js Playground smoke test
+        run: |
+          moon build --target js --release
+          node scripts/test_web_api.mjs
+
+      - name: verify benchmark suite builds (wasm)
+        run: |
+          moon bench --build-only --target wasm
