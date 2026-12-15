@@ -13,6 +13,7 @@ pub using @parser {type ParseResult}
 ///|
 pub using @eval {
   type Engine,
+  type PreparedQuery,
   type LogEntry,
   type LogStream,
   type StreamResult,
@@ -49,6 +50,13 @@ pub fn validate(source : String) -> Array[Diagnostic] {
     return pr.diagnostics
   }
   @eval.validate_query(pr.query.unwrap())
+}
+
+///|
+/// Parse, statically validate, and pre-compile a LogQL query into a reusable `PreparedQuery`.
+/// Regexes, IP CIDR matchers, patterns, and Loki Go-templates are compiled once and reused across executions.
+pub fn prepare(source : String) -> Result[PreparedQuery, Array[Diagnostic]] {
+  @eval.prepare_query(source)
 }
 
 ///|

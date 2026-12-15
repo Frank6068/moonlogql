@@ -19,6 +19,10 @@ pub fn apply_unpack_parser(String, Map[String, String]) -> String
 
 pub fn canonical_labels(Map[String, String]) -> Array[(String, String)]
 
+pub fn compile_pattern_spec(String) -> CompiledPattern
+
+pub fn compile_template(String) -> CompiledTemplate
+
 pub fn format_label_set(Array[(String, String)]) -> String
 
 pub fn format_metric_value(Double) -> String
@@ -35,6 +39,8 @@ pub fn parse_ipv4(String) -> IpAddr?
 
 pub fn parse_ipv6(String) -> IpAddr?
 
+pub fn prepare_query(String) -> Result[PreparedQuery, Array[@ast.Diagnostic]]
+
 pub fn render_template(String, String, Map[String, String]) -> String
 
 pub fn render_template_full(String, String, Int64, Int64, Map[String, String]) -> String
@@ -48,6 +54,17 @@ pub fn validate_query(@ast.Query) -> Array[@ast.Diagnostic]
 // Errors
 
 // Types and methods
+pub struct CompiledPattern {
+  // private fields
+}
+pub fn CompiledPattern::apply_extract(Self, String, Map[String, String]) -> Unit
+pub fn CompiledPattern::matches_line(Self, String) -> Bool
+
+pub struct CompiledTemplate {
+  // private fields
+}
+pub fn CompiledTemplate::render(Self, String, Int64, Int64, Map[String, String]) -> String
+
 pub struct Engine {
   streams : Array[LogStream]
   meta_streams : Array[Array[Map[String, String]]]
@@ -57,6 +74,8 @@ pub fn Engine::add_entry_with_metadata(Self, Map[String, String], Int64, String,
 pub fn Engine::add_stream(Self, Map[String, String], Array[LogEntry]) -> Unit
 pub fn Engine::add_stream_with_metadata(Self, Map[String, String], Array[(LogEntry, Map[String, String])]) -> Unit
 pub fn Engine::entry_count(Self) -> Int32
+pub fn Engine::exec(Self, PreparedQuery, at_ns? : Int64) -> EvalOutput
+pub fn Engine::exec_range(Self, PreparedQuery, Int64, Int64, Int64) -> EvalOutput
 pub fn Engine::load_loki_json(Self, String) -> Result[Int32, String]
 pub fn Engine::new() -> Self
 pub fn Engine::query(Self, String, at_ns? : Int64) -> EvalOutput
@@ -110,6 +129,13 @@ pub(all) struct MetricSample {
   ts_ns : Int64
   value : Double
 }
+
+pub struct PreparedQuery {
+  source : String
+  span : @ast.Span
+  // private fields
+}
+pub fn PreparedQuery::is_metric(Self) -> Bool
 
 #derive(Eq, @debug.Debug)
 pub(all) enum QueryResult {

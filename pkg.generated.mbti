@@ -14,6 +14,8 @@ pub fn new_engine() -> @eval.Engine
 
 pub fn parse(String) -> @parser.ParseResult
 
+pub fn prepare(String) -> Result[@eval.PreparedQuery, Array[@ast.Diagnostic]]
+
 pub fn validate(String) -> Array[@ast.Diagnostic]
 
 pub fn version() -> String
@@ -42,6 +44,8 @@ pub using @ast {type MetricExpr}
 pub using @eval {type MetricSample}
 
 pub using @parser {type ParseResult}
+
+pub using @eval {type PreparedQuery}
 
 pub using @ast {type Query}
 

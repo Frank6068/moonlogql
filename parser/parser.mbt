@@ -838,6 +838,26 @@ fn Parser::parse_label_filter_rhs(
       let _ = self.advance()
       (Number(n), val_tok.span)
     }
+    Plus => {
+      let p = self.advance()
+      match self.peek().kind {
+        Number(n, _) => {
+          let nt = self.advance()
+          (Number(n), @ast.Span::merge(p.span, nt.span))
+        }
+        Duration(ns, _) => {
+          let dt = self.advance()
+          (DurationNs(ns), @ast.Span::merge(p.span, dt.span))
+        }
+        _ => {
+          self.add_error(
+            "expected number or duration after `+` in label filter",
+            self.peek().span,
+          )
+          return None
+        }
+      }
+    }
     Minus => {
       let m = self.advance()
       match self.peek().kind {
@@ -845,9 +865,13 @@ fn Parser::parse_label_filter_rhs(
           let nt = self.advance()
           (Number(-n), @ast.Span::merge(m.span, nt.span))
         }
+        Duration(ns, _) => {
+          let dt = self.advance()
+          (DurationNs(-ns), @ast.Span::merge(m.span, dt.span))
+        }
         _ => {
           self.add_error(
-            "expected number after `-` in label filter",
+            "expected number or duration after `-` in label filter",
             self.peek().span,
           )
           return None
@@ -1192,6 +1216,9 @@ fn Parser::parse_metric_unary(self : Parser) -> @ast.MetricExpr? {
         Some(UnaryNeg(inner, @ast.Span::merge(m.span, inner.span())))
       None => None
     }
+  } else if self.peek().kind is Plus {
+    let _ = self.advance()
+    self.parse_metric_unary()
   } else {
     self.parse_metric_primary()
   }
@@ -1286,10 +1313,16 @@ fn Parser::parse_offset_and_at(self : Parser) -> (Bool, Int64?, Int64?) {
   for _iter = 0; _iter < 2; _iter = _iter + 1 {
     if self.peek().kind is Ident("offset") && offset_ns is None {
       let _ = self.advance()
+      let neg = if self.peek().kind is Minus {
+        let _ = self.advance()
+        true
+      } else {
+        false
+      }
       match self.peek().kind {
         Duration(ns, _) => {
           let _ = self.advance()
-          offset_ns = Some(ns)
+          offset_ns = Some(if neg { -ns } else { ns })
         }
         _ => {
           self.add_error(

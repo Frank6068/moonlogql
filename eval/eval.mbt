@@ -268,9 +268,11 @@ fn Engine::max_ts_ns(self : Engine) -> Int64 {
   let mut best : Int64 = 0L
   let mut has_any = false
   for s in self.streams {
-    for e in s.entries {
-      if !has_any || e.ts_ns > best {
-        best = e.ts_ns
+    let n = s.entries.length()
+    if n > 0 {
+      let last_ts = s.entries[n - 1].ts_ns
+      if !has_any || last_ts > best {
+        best = last_ts
         has_any = true
       }
     }
@@ -409,7 +411,6 @@ fn validate_range_agg_common(
   phi_opt : Double?,
   lq : @ast.LogQuery,
   range_ns : Int64,
-  offset_ns : Int64?,
   span : @ast.Span,
   diags : Array[@ast.Diagnostic],
 ) -> Unit {
@@ -420,15 +421,6 @@ fn validate_range_agg_common(
       message: "range duration must be positive",
       span,
     })
-  }
-  match offset_ns {
-    Some(off) if off < 0L =>
-      diags.push({
-        phase: "validator",
-        message: "offset duration must be non-negative",
-        span,
-      })
-    _ => ()
   }
   let unwrapped = has_unwrap_stage(lq)
   match rop {
@@ -506,12 +498,10 @@ fn validate_metric_expr(
       }
       validate_metric_expr(inner, diags)
     }
-    RangeAgg(rop, phi_opt, lq, range_ns, offset_ns, span)
-    | RangeAggAt(rop, phi_opt, lq, range_ns, offset_ns, _, span) =>
-      validate_range_agg_common(
-        rop, phi_opt, lq, range_ns, offset_ns, span, diags,
-      )
-    Subquery(rop, phi_opt, inner, range_ns, step_ns, offset_ns, _, span) => {
+    RangeAgg(rop, phi_opt, lq, range_ns, _, span)
+    | RangeAggAt(rop, phi_opt, lq, range_ns, _, _, span) =>
+      validate_range_agg_common(rop, phi_opt, lq, range_ns, span, diags)
+    Subquery(rop, phi_opt, inner, range_ns, step_ns, _, _, span) => {
       validate_metric_expr(inner, diags)
       if range_ns <= 0L {
         diags.push({
@@ -525,15 +515,6 @@ fn validate_metric_expr(
           diags.push({
             phase: "validator",
             message: "subquery step duration must be positive",
-            span,
-          })
-        _ => ()
-      }
-      match offset_ns {
-        Some(off) if off < 0L =>
-          diags.push({
-            phase: "validator",
-            message: "offset duration must be non-negative",
             span,
           })
         _ => ()
@@ -565,25 +546,16 @@ pub fn validate_query(query : @ast.Query) -> Array[@ast.Diagnostic] {
 }
 
 ///|
-fn match_stream_selector(
+fn match_compiled_selector(
   labels : Map[String, String],
-  selector : @ast.StreamSelector,
+  matchers : Array[CompiledMatcher],
 ) -> Bool {
-  for m in selector.matchers {
-    let actual = labels.get(m.name).unwrap_or("")
-    let matched = match m.op {
-      Eq => actual == m.value
-      Neq => actual != m.value
-      Regex =>
-        match @re2.compile_re2_full(m.value) {
-          Ok(re) => re.is_match(actual)
-          Err(_) => false
-        }
-      NotRegex =>
-        match @re2.compile_re2_full(m.value) {
-          Ok(re) => !re.is_match(actual)
-          Err(_) => false
-        }
+  for m in matchers {
+    let matched = match m {
+      Eq(name, val) => labels.get(name).unwrap_or("") == val
+      Neq(name, val) => labels.get(name).unwrap_or("") != val
+      Regex(name, re) => re.is_match(labels.get(name).unwrap_or(""))
+      NotRegex(name, re) => !re.is_match(labels.get(name).unwrap_or(""))
     }
     if !matched {
       return false
@@ -619,34 +591,35 @@ fn compare_int64s(lhs : Int64, op : @ast.LabelCmpOp, rhs : Int64) -> Bool {
 }
 
 ///|
-fn eval_label_filter(
-  expr : @ast.LabelFilterExpr,
+fn eval_compiled_label_filter(
+  expr : CompiledLabelExpr,
   labels : Map[String, String],
 ) -> Bool {
   match expr {
-    And(l, r, _) => eval_label_filter(l, labels) && eval_label_filter(r, labels)
-    Or(l, r, _) => eval_label_filter(l, labels) || eval_label_filter(r, labels)
-    Compare(name, op, fval, _) => {
+    And(l, r) =>
+      eval_compiled_label_filter(l, labels) &&
+      eval_compiled_label_filter(r, labels)
+    Or(l, r) =>
+      eval_compiled_label_filter(l, labels) ||
+      eval_compiled_label_filter(r, labels)
+    Compare(name, op, fval) => {
       let actual = labels.get(name).unwrap_or("")
       match fval {
         Str(rhs) =>
           match op {
             Eq => actual == rhs
             Neq => actual != rhs
-            Regex =>
-              match @re2.compile_re2_full(rhs) {
-                Ok(re) => re.is_match(actual)
-                Err(_) => false
-              }
-            NotRegex =>
-              match @re2.compile_re2_full(rhs) {
-                Ok(re) => !re.is_match(actual)
-                Err(_) => false
-              }
             Lt => lex_compare_string(actual, rhs) < 0
             Lte => lex_compare_string(actual, rhs) <= 0
             Gt => lex_compare_string(actual, rhs) > 0
             Gte => lex_compare_string(actual, rhs) >= 0
+            _ => false
+          }
+        Regex(re) =>
+          match op {
+            Regex => re.is_match(actual)
+            NotRegex => !re.is_match(actual)
+            _ => false
           }
         Number(rhs) => {
           let parsed = @string.parse_double(actual) catch { _ => return false }
@@ -667,18 +640,14 @@ fn eval_label_filter(
               compare_doubles(parsed, op, rhs)
             }
           }
-        Ip(pat) =>
-          match parse_ip_matcher(pat) {
-            Ok(m) => {
-              let matched = m.matches_ip(actual)
-              match op {
-                Eq => matched
-                Neq => !matched
-                _ => false
-              }
-            }
-            Err(_) => false
+        Ip(m) => {
+          let matched = m.matches_ip(actual)
+          match op {
+            Eq => matched
+            Neq => !matched
+            _ => false
           }
+        }
       }
     }
   }
@@ -710,40 +679,25 @@ fn eval_unwrap_value(raw : String, conv : @ast.UnwrapConv) -> Double? {
 }
 
 ///|
-fn eval_single_line_filter(stage : @ast.PipelineStage, line : String) -> Bool {
+fn eval_compiled_line_filter(stage : CompiledStage, line : String) -> Bool {
   match stage {
-    LineFilter(op, pat, _) =>
-      match op {
-        Contains => line.contains(pat)
-        NotContains => !line.contains(pat)
-        Regex =>
-          match @re2.compile_re2(pat) {
-            Ok(re) => re.is_match(line)
-            Err(_) => false
-          }
-        NotRegex =>
-          match @re2.compile_re2(pat) {
-            Ok(re) => !re.is_match(line)
-            Err(_) => false
-          }
-        Pattern => match_pattern_line(line, pat)
-        NotPattern => !match_pattern_line(line, pat)
+    LineContains(pat) => line.contains(pat)
+    LineNotContains(pat) => !line.contains(pat)
+    LineRegex(re) => re.is_match(line)
+    LineNotRegex(re) => !re.is_match(line)
+    LinePattern(pat) => pat.matches_line(line)
+    LineNotPattern(pat) => !pat.matches_line(line)
+    LineIp(m, negated) => {
+      let hit = m.matches_line(line)
+      if negated {
+        !hit
+      } else {
+        hit
       }
-    LineFilterIp(op, pat, _) =>
-      match parse_ip_matcher(pat) {
-        Ok(m) => {
-          let hit = m.matches_line(line)
-          match op {
-            Contains => hit
-            NotContains => !hit
-            _ => false
-          }
-        }
-        Err(_) => false
-      }
-    LineFilterOr(branches, _) => {
+    }
+    LineOr(branches) => {
       for b in branches {
-        if eval_single_line_filter(b, line) {
+        if eval_compiled_line_filter(b, line) {
           return true
         }
       }
@@ -762,11 +716,11 @@ priv struct PipelineOutput {
 }
 
 ///|
-fn eval_pipeline_entry(
+fn eval_compiled_pipeline_entry(
   entry : LogEntry,
   base_labels : Map[String, String],
   structured_meta : Map[String, String],
-  stages : Array[@ast.PipelineStage],
+  stages : Array[CompiledStage],
   eval_ts : Int64,
 ) -> PipelineOutput? {
   let mut line = entry.line
@@ -779,74 +733,70 @@ fn eval_pipeline_entry(
 
   for stage in stages {
     match stage {
-      LineFilter(_, _, _) | LineFilterIp(_, _, _) | LineFilterOr(_, _) =>
-        if !eval_single_line_filter(stage, line) {
-          return None
-        }
-      JsonParser(mappings, _) => apply_json_parser(line, mappings, labels)
-      LogfmtParser(mappings, _) => apply_logfmt_parser(line, mappings, labels)
-      LogfmtFlagsParser(strict, keep_empty, mappings, _) =>
+      LineContains(_)
+      | LineNotContains(_)
+      | LineRegex(_)
+      | LineNotRegex(_)
+      | LinePattern(_)
+      | LineNotPattern(_)
+      | LineIp(_, _)
+      | LineOr(_) => if !eval_compiled_line_filter(stage, line) { return None }
+      JsonParser(mappings) => apply_json_parser(line, mappings, labels)
+      LogfmtParser(strict, keep_empty, mappings) =>
         apply_logfmt_parser_opts(line, mappings, strict, keep_empty, labels)
-      PatternParser(pat, _) => apply_pattern_parser(line, pat, labels)
-      RegexpParser(pat, _) =>
-        match @re2.compile_re2(pat) {
-          Ok(re) =>
-            match re.extract_named(line) {
-              Some(pairs) =>
-                for p in pairs {
-                  labels[p.0] = p.1
-                }
-              None => ()
+      PatternParser(pat) => pat.apply_extract(line, labels)
+      RegexpParser(re) =>
+        match re.extract_named(line) {
+          Some(pairs) =>
+            for p in pairs {
+              labels[p.0] = p.1
             }
-          Err(_) => ()
+          None => ()
         }
-      Unpack(_) => line = apply_unpack_parser(line, labels)
-      LabelFilter(expr, _) =>
-        if !eval_label_filter(expr, labels) {
+      Unpack => line = apply_unpack_parser(line, labels)
+      LabelFilter(expr) =>
+        if !eval_compiled_label_filter(expr, labels) {
           return None
         }
-      LineFormat(tmpl, _) =>
-        line = render_template_full(tmpl, line, entry.ts_ns, eval_ts, labels)
-      LabelFormat(mappings, _) =>
-        for m in mappings {
-          if m.is_template {
-            labels[m.target] = render_template_full(
-              m.source,
-              line,
-              entry.ts_ns,
-              eval_ts,
-              labels,
-            )
-          } else {
-            match labels.get(m.source) {
-              Some(v) => {
-                labels[m.target] = v
-                if m.target != m.source {
-                  labels.remove(m.source)
-                }
+      LineFormat(tmpl) => line = tmpl.render(line, entry.ts_ns, eval_ts, labels)
+      LabelFormat(items) =>
+        for it in items {
+          match it {
+            Template(target, tmpl) => {
+              let rendered = tmpl.render(line, entry.ts_ns, eval_ts, labels)
+              if rendered.is_empty() {
+                labels.remove(target)
+              } else {
+                labels[target] = rendered
               }
-              None => ()
             }
+            Rename(target, source) =>
+              match labels.get(source) {
+                Some(v) => {
+                  labels[target] = v
+                  if target != source {
+                    labels.remove(source)
+                  }
+                }
+                None => ()
+              }
           }
         }
-      Drop(names, _) =>
+      Drop(names) =>
         for name in names {
           labels.remove(name)
         }
-      DropExpr(items, _) =>
+      DropExpr(items) =>
         for it in items {
           match it {
             Name(name) => labels.remove(name)
-            Matcher(expr) =>
-              if eval_label_filter(expr, labels) {
-                match extract_filter_label_name(expr) {
-                  Some(name) => labels.remove(name)
-                  None => ()
-                }
+            Matcher(name, expr) =>
+              if eval_compiled_label_filter(expr, labels) {
+                labels.remove(name)
               }
           }
         }
-      Keep(names, _) => {
+      Keep(names) => {
         let kept : Map[String, String] = Map([])
         for name in names {
           match labels.get(name) {
@@ -859,7 +809,7 @@ fn eval_pipeline_entry(
           labels[k] = v
         }
       }
-      KeepExpr(items, _) => {
+      KeepExpr(items) => {
         let kept : Map[String, String] = Map([])
         for it in items {
           match it {
@@ -868,14 +818,10 @@ fn eval_pipeline_entry(
                 Some(v) => kept[name] = v
                 None => ()
               }
-            Matcher(expr) =>
-              if eval_label_filter(expr, labels) {
-                match extract_filter_label_name(expr) {
-                  Some(name) =>
-                    match labels.get(name) {
-                      Some(v) => kept[name] = v
-                      None => ()
-                    }
+            Matcher(name, expr) =>
+              if eval_compiled_label_filter(expr, labels) {
+                match labels.get(name) {
+                  Some(v) => kept[name] = v
                   None => ()
                 }
               }
@@ -886,8 +832,8 @@ fn eval_pipeline_entry(
           labels[k] = v
         }
       }
-      Decolorize(_) => line = strip_ansi(line)
-      Unwrap(lbl, conv, _) => {
+      Decolorize => line = strip_ansi(line)
+      Unwrap(lbl, conv) => {
         match labels.get(lbl) {
           Some(raw) =>
             match eval_unwrap_value(raw, conv) {
@@ -912,9 +858,9 @@ fn eval_pipeline_entry(
 }
 
 ///|
-fn Engine::eval_log_query_window(
+fn Engine::eval_compiled_log_window(
   self : Engine,
-  lq : @ast.LogQuery,
+  lq : CompiledLogQuery,
   min_ts_exclusive : Int64?,
   max_ts_inclusive : Int64?,
   min_ts_inclusive : Int64?,
@@ -923,26 +869,37 @@ fn Engine::eval_log_query_window(
   let buckets : Map[String, (Array[(String, String)], Array[LogEntry])] = Map([])
   for sidx = 0; sidx < self.streams.length(); sidx = sidx + 1 {
     let stream = self.streams[sidx]
-    if !match_stream_selector(stream.labels, lq.selector) {
+    if !match_compiled_selector(stream.labels, lq.selector) {
       continue
     }
     let meta_arr = self.meta_streams[sidx]
-    for eidx = 0; eidx < stream.entries.length(); eidx = eidx + 1 {
+    let mut lo = 0
+    match min_ts_exclusive {
+      Some(t) => {
+        let idx = lower_bound_gt(stream.entries, t)
+        if idx > lo {
+          lo = idx
+        }
+      }
+      None => ()
+    }
+    match min_ts_inclusive {
+      Some(t) => {
+        let idx = lower_bound_ge(stream.entries, t)
+        if idx > lo {
+          lo = idx
+        }
+      }
+      None => ()
+    }
+    let hi = match max_ts_inclusive {
+      Some(t) => lower_bound_gt(stream.entries, t)
+      None => stream.entries.length()
+    }
+    for eidx = lo; eidx < hi; eidx = eidx + 1 {
       let entry = stream.entries[eidx]
-      match min_ts_exclusive {
-        Some(lo) if entry.ts_ns <= lo => continue
-        _ => ()
-      }
-      match min_ts_inclusive {
-        Some(lo) if entry.ts_ns < lo => continue
-        _ => ()
-      }
-      match max_ts_inclusive {
-        Some(hi) if entry.ts_ns > hi => continue
-        _ => ()
-      }
       match
-        eval_pipeline_entry(
+        eval_compiled_pipeline_entry(
           entry,
           stream.labels,
           meta_arr[eidx],
@@ -1095,11 +1052,11 @@ fn aggregate_numeric_series(
 }
 
 ///|
-fn Engine::eval_range_agg(
+fn Engine::eval_compiled_range_agg(
   self : Engine,
   op : @ast.RangeAggOp,
   phi_opt : Double?,
-  lq : @ast.LogQuery,
+  lq : CompiledLogQuery,
   range_ns : Int64,
   offset_ns : Int64?,
   at_override : Int64?,
@@ -1109,23 +1066,23 @@ fn Engine::eval_range_agg(
   let win_end = base_ts - offset_ns.unwrap_or(0L)
   let win_start = win_end - range_ns
   let range_sec = range_ns.to_double() / 1_000_000_000.0
-  let unwrapped = has_unwrap_stage(lq)
+  let unwrapped = lq.has_unwrap
 
   let buckets : Map[String, (Array[(String, String)], Array[PipelineOutput])] = Map([],
   )
   for sidx = 0; sidx < self.streams.length(); sidx = sidx + 1 {
     let stream = self.streams[sidx]
-    if !match_stream_selector(stream.labels, lq.selector) {
+    if !match_compiled_selector(stream.labels, lq.selector) {
       continue
     }
     let meta_arr = self.meta_streams[sidx]
-    for eidx = 0; eidx < stream.entries.length(); eidx = eidx + 1 {
+    // O(log N) binary-search window slice over chronologically sorted stream entries: (win_start, win_end]
+    let lo = lower_bound_gt(stream.entries, win_start)
+    let hi = lower_bound_gt(stream.entries, win_end)
+    for eidx = lo; eidx < hi; eidx = eidx + 1 {
       let entry = stream.entries[eidx]
-      if entry.ts_ns <= win_start || entry.ts_ns > win_end {
-        continue
-      }
       match
-        eval_pipeline_entry(
+        eval_compiled_pipeline_entry(
           entry,
           stream.labels,
           meta_arr[eidx],
@@ -1148,10 +1105,8 @@ fn Engine::eval_range_agg(
   if op is AbsentOverTime {
     if buckets.is_empty() {
       let synth : Map[String, String] = Map([])
-      for m in lq.selector.matchers {
-        if m.op is Eq {
-          synth[m.name] = m.value
-        }
+      for eq in lq.eq_matchers {
+        synth[eq.0] = eq.1
       }
       return [{ labels: canonical_labels(synth), ts_ns: eval_ts, value: 1.0, }]
     } else {
@@ -1179,7 +1134,7 @@ fn Engine::eval_range_agg(
       }
     })
     match op {
-      CountOverTime =>
+      CountOverTime if !unwrapped =>
         samples.push({
           labels: lbls,
           ts_ns: eval_ts,
@@ -1210,7 +1165,7 @@ fn Engine::eval_range_agg(
         })
       }
       _ => {
-        // Unwrapped range aggregation (including unwrapped `rate`, `rate_counter`, `first_over_time`, etc.)
+        // Unwrapped range aggregation (including unwrapped `count_over_time`, `rate`, `rate_counter`, etc.)
         let vals : Array[Double] = []
         for item in items {
           match item.unwrapped {
@@ -1230,11 +1185,11 @@ fn Engine::eval_range_agg(
 }
 
 ///|
-fn Engine::eval_subquery(
+fn Engine::eval_compiled_subquery(
   self : Engine,
   op : @ast.RangeAggOp,
   phi_opt : Double?,
-  inner : @ast.MetricExpr,
+  inner : CompiledMetricExpr,
   range_ns : Int64,
   step_ns_opt : Int64?,
   offset_ns_opt : Int64?,
@@ -1263,7 +1218,7 @@ fn Engine::eval_subquery(
 
   let series_map : Map[String, (Array[(String, String)], Array[Double])] = Map([])
   for pt in eval_points {
-    match self.eval_metric_at(inner, pt) {
+    match self.eval_compiled_metric_at(inner, pt) {
       Vec(samples) =>
         for s in samples {
           let key = format_label_set(s.labels)
@@ -1851,15 +1806,15 @@ fn eval_binary_metric(
 }
 
 ///|
-fn Engine::eval_metric_at(
+fn Engine::eval_compiled_metric_at(
   self : Engine,
-  expr : @ast.MetricExpr,
+  expr : CompiledMetricExpr,
   eval_ts : Int64,
 ) -> MetricVal {
   match expr {
-    Number(n, _) => Sc(n, eval_ts)
-    UnaryNeg(inner, _) =>
-      match self.eval_metric_at(inner, eval_ts) {
+    Number(n) => Sc(n, eval_ts)
+    UnaryNeg(inner) =>
+      match self.eval_compiled_metric_at(inner, eval_ts) {
         Sc(v, ts) => Sc(-v, ts)
         Vec(samples) => {
           let out : Array[MetricSample] = []
@@ -1869,51 +1824,32 @@ fn Engine::eval_metric_at(
           Vec(out)
         }
       }
-    RangeAgg(op, phi_opt, lq, range_ns, offset_ns, _) =>
+    RangeAgg(op, phi_opt, lq, range_ns, offset_ns, at_ns) =>
       Vec(
-        self.eval_range_agg(op, phi_opt, lq, range_ns, offset_ns, None, eval_ts),
-      )
-    RangeAggAt(op, phi_opt, lq, range_ns, offset_ns, at_ns, _) =>
-      Vec(
-        self.eval_range_agg(
-          op,
-          phi_opt,
-          lq,
-          range_ns,
-          offset_ns,
-          Some(at_ns),
-          eval_ts,
+        self.eval_compiled_range_agg(
+          op, phi_opt, lq, range_ns, offset_ns, at_ns, eval_ts,
         ),
       )
-    Subquery(op, phi_opt, inner, range_ns, step_ns, offset_ns, at_ns, _) =>
+    Subquery(op, phi_opt, inner, range_ns, step_ns, offset_ns, at_ns) =>
       Vec(
-        self.eval_subquery(
+        self.eval_compiled_subquery(
           op, phi_opt, inner, range_ns, step_ns, offset_ns, at_ns, eval_ts,
         ),
       )
-    VectorAgg(op, k_opt, grouping, inner, _) => {
-      let iv = self.eval_metric_at(inner, eval_ts)
+    VectorAgg(op, k_opt, grouping, inner) => {
+      let iv = self.eval_compiled_metric_at(inner, eval_ts)
       Vec(eval_vector_agg(op, k_opt, grouping, iv, eval_ts))
     }
-    Binary(op, bool_mod, lhs, rhs, _) => {
-      let lv = self.eval_metric_at(lhs, eval_ts)
-      let rv = self.eval_metric_at(rhs, eval_ts)
-      eval_binary_metric(op, bool_mod, None, lv, rv, eval_ts)
+    Binary(op, bool_mod, vm_opt, lhs, rhs) => {
+      let lv = self.eval_compiled_metric_at(lhs, eval_ts)
+      let rv = self.eval_compiled_metric_at(rhs, eval_ts)
+      eval_binary_metric(op, bool_mod, vm_opt, lv, rv, eval_ts)
     }
-    BinaryMatch(op, bool_mod, vm, lhs, rhs, _) => {
-      let lv = self.eval_metric_at(lhs, eval_ts)
-      let rv = self.eval_metric_at(rhs, eval_ts)
-      eval_binary_metric(op, bool_mod, Some(vm), lv, rv, eval_ts)
-    }
-    LabelReplace(inner, dst, repl, src, regex, _) => {
+    LabelReplace(inner, dst, repl, src, compiled) => {
       let samples : Array[MetricSample] = match
-        self.eval_metric_at(inner, eval_ts) {
+        self.eval_compiled_metric_at(inner, eval_ts) {
         Vec(arr) => arr
         Sc(v, ts) => [{ labels: [], ts_ns: ts, value: v, }]
-      }
-      let compiled = match @re2.compile_re2_full(regex) {
-        Ok(re) => re
-        Err(_) => return Vec(samples)
       }
       let out : Array[MetricSample] = []
       for s in samples {
@@ -1939,14 +1875,14 @@ fn Engine::eval_metric_at(
       }
       Vec(out)
     }
-    VectorFn(inner, _) =>
-      match self.eval_metric_at(inner, eval_ts) {
+    VectorFn(inner) =>
+      match self.eval_compiled_metric_at(inner, eval_ts) {
         Sc(v, ts) => Vec([{ labels: [], ts_ns: ts, value: v, }])
         Vec(arr) => Vec(arr)
       }
-    Sort(inner, desc, _) => {
+    Sort(inner, desc) => {
       let samples : Array[MetricSample] = match
-        self.eval_metric_at(inner, eval_ts) {
+        self.eval_compiled_metric_at(inner, eval_ts) {
         Vec(arr) => arr.copy()
         Sc(v, ts) => [{ labels: [], ts_ns: ts, value: v, }]
       }
@@ -1981,29 +1917,27 @@ fn Engine::eval_metric_at(
 }
 
 ///|
-/// Execute an instant LogQL query (log pipeline or metric query) against loaded streams.
-pub fn Engine::query(
+/// Execute a pre-compiled `PreparedQuery` as an instant query against loaded streams.
+/// Avoids re-parsing and re-compiling regexes, IP matchers, patterns, and templates.
+pub fn Engine::exec(
   self : Engine,
-  logql : String,
+  prepared : PreparedQuery,
   at_ns? : Int64,
 ) -> EvalOutput {
-  let pr = @parser.parse(logql)
-  if !pr.is_ok() {
-    return { result: None, diagnostics: pr.diagnostics, }
-  }
-  let q = pr.query.unwrap()
-  let vdiags = validate_query(q)
-  if !vdiags.is_empty() {
-    return { result: None, diagnostics: vdiags, }
-  }
   let eval_ts = at_ns.unwrap_or(self.max_ts_ns())
-  match q {
+  match prepared.plan {
     Log(lq) => {
-      let streams = self.eval_log_query_window(lq, None, at_ns, None, eval_ts)
+      let streams = self.eval_compiled_log_window(
+        lq,
+        None,
+        at_ns,
+        None,
+        eval_ts,
+      )
       { result: Some(Streams(streams)), diagnostics: [], }
     }
     Metric(me) => {
-      let res : QueryResult = match self.eval_metric_at(me, eval_ts) {
+      let res : QueryResult = match self.eval_compiled_metric_at(me, eval_ts) {
         Vec(samples) => Vector(samples)
         Sc(v, ts) => Scalar(v, ts)
       }
@@ -2013,23 +1947,14 @@ pub fn Engine::query(
 }
 
 ///|
-/// Execute a LogQL range query over `[start_ns, end_ns]` with step `step_ns`.
-pub fn Engine::query_range(
+/// Execute a pre-compiled `PreparedQuery` as a range query over `[start_ns, end_ns]` with step `step_ns`.
+pub fn Engine::exec_range(
   self : Engine,
-  logql : String,
+  prepared : PreparedQuery,
   start_ns : Int64,
   end_ns : Int64,
   step_ns : Int64,
 ) -> EvalOutput {
-  let pr = @parser.parse(logql)
-  if !pr.is_ok() {
-    return { result: None, diagnostics: pr.diagnostics, }
-  }
-  let q = pr.query.unwrap()
-  let vdiags = validate_query(q)
-  if !vdiags.is_empty() {
-    return { result: None, diagnostics: vdiags, }
-  }
   if step_ns <= 0L {
     return {
       result: None,
@@ -2037,7 +1962,7 @@ pub fn Engine::query_range(
         {
           phase: "evaluator",
           message: "query_range step_ns must be positive",
-          span: q.span(),
+          span: prepared.span,
         },
       ],
     }
@@ -2049,14 +1974,14 @@ pub fn Engine::query_range(
         {
           phase: "evaluator",
           message: "query_range end_ns must be >= start_ns",
-          span: q.span(),
+          span: prepared.span,
         },
       ],
     }
   }
-  match q {
+  match prepared.plan {
     Log(lq) => {
-      let streams = self.eval_log_query_window(
+      let streams = self.eval_compiled_log_window(
         lq,
         None,
         Some(end_ns),
@@ -2072,7 +1997,7 @@ pub fn Engine::query_range(
       ] = Map([])
       let mut t = start_ns
       while t <= end_ns {
-        match self.eval_metric_at(me, t) {
+        match self.eval_compiled_metric_at(me, t) {
           Vec(samples) =>
             for s in samples {
               let key = format_label_set(s.labels)
@@ -2103,5 +2028,33 @@ pub fn Engine::query_range(
       }
       { result: Some(Matrix(out)), diagnostics: [], }
     }
+  }
+}
+
+///|
+/// Execute an instant LogQL query (log pipeline or metric query) against loaded streams.
+pub fn Engine::query(
+  self : Engine,
+  logql : String,
+  at_ns? : Int64,
+) -> EvalOutput {
+  match prepare_query(logql) {
+    Ok(prepared) => self.exec(prepared, at_ns?)
+    Err(diags) => { result: None, diagnostics: diags, }
+  }
+}
+
+///|
+/// Execute a LogQL range query over `[start_ns, end_ns]` with step `step_ns`.
+pub fn Engine::query_range(
+  self : Engine,
+  logql : String,
+  start_ns : Int64,
+  end_ns : Int64,
+  step_ns : Int64,
+) -> EvalOutput {
+  match prepare_query(logql) {
+    Ok(prepared) => self.exec_range(prepared, start_ns, end_ns, step_ns)
+    Err(diags) => { result: None, diagnostics: diags, }
   }
 }

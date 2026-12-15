@@ -468,13 +468,25 @@ fn chars_slice_to_string(
 }
 
 ///|
-/// Execute the `| pattern "<ip> - <user> ..."` LogQL pipeline stage against a log line.
-pub fn apply_pattern_parser(
+/// Pre-compiled Loki pattern specification reused across every log entry in a query.
+pub struct CompiledPattern {
+  priv parts : Array[PatternPart]
+}
+
+///|
+/// Compile a Loki `| pattern` or `|>` / `!>` pattern string once.
+pub fn compile_pattern_spec(pattern : String) -> CompiledPattern {
+  { parts: compile_pattern(pattern), }
+}
+
+///|
+/// Extract named `<field>` captures from `line` into `labels` using this pre-compiled pattern.
+pub fn CompiledPattern::apply_extract(
+  self : CompiledPattern,
   line : String,
-  pattern : String,
   labels : Map[String, String],
 ) -> Unit {
-  let parts = compile_pattern(pattern)
+  let parts = self.parts
   if parts.is_empty() {
     return
   }
@@ -526,6 +538,46 @@ pub fn apply_pattern_parser(
   for pair in captured {
     labels[pair.0] = pair.1
   }
+}
+
+///|
+/// Match `line` against this pre-compiled Loki v3 pattern line filter (`|>` / `!>`).
+pub fn CompiledPattern::matches_line(
+  self : CompiledPattern,
+  line : String,
+) -> Bool {
+  let parts = self.parts
+  if parts.is_empty() {
+    return true
+  }
+  let line_chars : Array[Char] = []
+  for ch in line {
+    line_chars.push(ch)
+  }
+  let mut pos = 0
+  for part in parts {
+    match part {
+      Lit(lit_chars) => {
+        let found = chars_find_from(line_chars, pos, lit_chars)
+        if found < 0 {
+          return false
+        }
+        pos = found + lit_chars.length()
+      }
+      Cap(_) => ()
+    }
+  }
+  true
+}
+
+///|
+/// Execute the `| pattern "<ip> - <user> ..."` LogQL pipeline stage against a log line.
+pub fn apply_pattern_parser(
+  line : String,
+  pattern : String,
+  labels : Map[String, String],
+) -> Unit {
+  compile_pattern_spec(pattern).apply_extract(line, labels)
 }
 
 ///|
@@ -596,28 +648,7 @@ fn trim_ascii(s : String) -> String {
 /// Match a raw log line against a Loki v3 pattern line filter (`|>` / `!>`),
 /// where `<_>` matches any substring between literal fragments in order.
 pub fn match_pattern_line(line : String, pattern : String) -> Bool {
-  let parts = compile_pattern(pattern)
-  if parts.is_empty() {
-    return true
-  }
-  let line_chars : Array[Char] = []
-  for ch in line {
-    line_chars.push(ch)
-  }
-  let mut pos = 0
-  for part in parts {
-    match part {
-      Lit(lit_chars) => {
-        let found = chars_find_from(line_chars, pos, lit_chars)
-        if found < 0 {
-          return false
-        }
-        pos = found + lit_chars.length()
-      }
-      Cap(_) => ()
-    }
-  }
-  true
+  compile_pattern_spec(pattern).matches_line(line)
 }
 
 ///|

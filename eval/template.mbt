@@ -2103,17 +2103,29 @@ fn exec_template_nodes(
 }
 
 ///|
-/// Render a full Grafana Loki v3.7.11 Go-template expression with entry timestamp and labels.
-pub fn render_template_full(
-  tmpl : String,
+/// Pre-compiled Loki v3.7.11 Go-template AST reused across every log entry in a query.
+pub struct CompiledTemplate {
+  priv nodes : Array[TNode]
+}
+
+///|
+/// Parse a Loki `line_format` / `label_format` template once into an executable AST.
+pub fn compile_template(tmpl : String) -> CompiledTemplate {
+  let parts = split_template_parts(tmpl)
+  let idx_ref : Ref[Int32] = { val: 0, }
+  let (nodes, _) = parse_template_nodes(parts, idx_ref, false)
+  { nodes, }
+}
+
+///|
+/// Execute a pre-compiled template against a single log entry and its label map.
+pub fn CompiledTemplate::render(
+  self : CompiledTemplate,
   line : String,
   ts_ns : Int64,
   eval_ts_ns : Int64,
   labels : Map[String, String],
 ) -> String {
-  let parts = split_template_parts(tmpl)
-  let idx_ref : Ref[Int32] = { val: 0, }
-  let (nodes, _) = parse_template_nodes(parts, idx_ref, false)
   let dot_map : Map[String, TVal] = Map([])
   for k, v in labels {
     dot_map[k] = Str(v)
@@ -2127,6 +2139,18 @@ pub fn render_template_full(
     dot: Obj(dot_map),
   }
   let buf = StringBuilder()
-  exec_template_nodes(nodes, ctx, buf)
+  exec_template_nodes(self.nodes, ctx, buf)
   buf.to_string()
+}
+
+///|
+/// Render a full Grafana Loki v3.7.11 Go-template expression with entry timestamp and labels.
+pub fn render_template_full(
+  tmpl : String,
+  line : String,
+  ts_ns : Int64,
+  eval_ts_ns : Int64,
+  labels : Map[String, String],
+) -> String {
+  compile_template(tmpl).render(line, ts_ns, eval_ts_ns, labels)
 }
