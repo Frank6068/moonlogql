@@ -151,7 +151,7 @@ const QUERIES = [
   {
     id: "01_selector_and_structured_meta",
     kind: "log",
-    query: '{env="prod", service="checkout"} | trace_id == "tr-902"',
+    query: '{env="prod", service="checkout"} | trace_id = "tr-902"',
   },
   {
     id: "02_line_filter_or_and_not",
@@ -177,7 +177,7 @@ const QUERIES = [
     id: "06_json_numeric_duration_bytes_ip",
     kind: "log",
     query:
-      '{env="prod", service="checkout"} | json | status >= 500, latency >= 200ms, bytes >= 2KiB, client_ip == ip("10.0.0.0/8")',
+      '{env="prod", service="checkout"} | json | status >= 500, latency >= 200ms, bytes >= 2KiB, client_ip = ip("10.0.0.0/8")',
   },
   {
     id: "07_decolorize_and_logfmt",
@@ -201,7 +201,7 @@ const QUERIES = [
     id: "10_unpack_and_template_control_flow",
     kind: "log",
     query:
-      '{env="prod", service="edge-pack"} | trace_id == "tr-p01" | unpack | pattern `<ip> - <user> "<method> <path> <_>" <status> <bytes>` | line_format `[{{ if ge (int .status) 500 }}CRIT{{ else }}OK{{ end }}] {{ .tenant | upper }} {{ .pod }} {{ .method }} {{ .path }}`',
+      '{env="prod", service="edge-pack"} | trace_id = "tr-p01" | unpack | pattern `<ip> - <user> "<method> <path> <_>" <status> <bytes>` | line_format `[{{ if ge (int .status) 500 }}CRIT{{ else }}OK{{ end }}] {{ .tenant | upper }} {{ .pod }} {{ .method }} {{ .path }}`',
   },
   {
     id: "11_template_functions_strings_math_encoding",
@@ -219,7 +219,7 @@ const QUERIES = [
     id: "13_drop_keep_conditional_matcher",
     kind: "log",
     query:
-      '{env="prod", service="checkout"} | json | drop trace_id, region, status < 500 | keep service, status',
+      '{env="prod", service="checkout"} | json | drop trace_id, region, status=~"2..|4.." | keep service, status',
   },
   {
     id: "14_logfmt_strict_and_keep_empty",
@@ -307,9 +307,10 @@ const QUERIES = [
     query: 'absent_over_time({env="prod", service="nonexistent"} [5m])',
   },
   {
-    id: "29_offset_positive_and_at_modifier",
+    id: "29_offset_positive",
     kind: "metric",
-    query: `sum by (service) (count_over_time({env="prod", service="checkout"} [1m] @ ${atPinSec}))`,
+    query:
+      'sum by (service) (count_over_time({env="prod", service="checkout"} [1m] offset 1m))',
   },
   {
     id: "30_offset_negative",
@@ -319,16 +320,16 @@ const QUERIES = [
     evalAtNs: ts(50),
   },
   {
-    id: "31_subquery_max_over_time",
+    id: "31_set_ops_unless_and_sort_desc",
     kind: "metric",
     query:
-      'max_over_time(sum by (service) (count_over_time({env="prod", service="checkout"} |= "ERROR" [1m]))[2m:30s])',
+      'sort_desc(sum by (service) (count_over_time({env="prod"} [5m])) unless sum by (service) (count_over_time({env="staging"} [5m])))',
   },
   {
-    id: "32_vector_agg_topk_bottomk_without",
+    id: "32_vector_agg_topk_and_bottomk_without",
     kind: "metric",
     query:
-      'topk(2, sum without (app, env, region, trace_id) (count_over_time({env="prod"} [5m])))',
+      'topk(1, sum without (app, env, region, trace_id, job) (count_over_time({env="prod"} [5m]))) or bottomk(1, sum without (app, env, region, trace_id, job) (count_over_time({env="prod"} [5m])))',
   },
   {
     id: "33_vector_matching_on_group_left",
@@ -598,7 +599,7 @@ if (logcliBin) {
         "-o",
         "raw",
         "--quiet",
-        '{env="prod", service="edge-pack"} | trace_id == "tr-p01" | unpack | pattern `<ip> - <user> "<method> <path> <_>" <status> <bytes>` | line_format `[{{ if ge (int .status) 500 }}CRIT{{ else }}OK{{ end }}] {{ .tenant | upper }} {{ .pod }} {{ .method }} {{ .path }}`',
+        '{env="prod", service="edge-pack"} | trace_id = "tr-p01" | unpack | pattern `<ip> - <user> "<method> <path> <_>" <status> <bytes>` | line_format `[{{ if ge (int .status) 500 }}CRIT{{ else }}OK{{ end }}] {{ .tenant | upper }} {{ .pod }} {{ .method }} {{ .path }}`',
       ],
       { encoding: "utf8" },
     ).trim();

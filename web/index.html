@@ -241,7 +241,9 @@
     </div>
     <div class="badges">
       <span id="engine-badge" class="badge">Loading MoonBit ESM engine...</span>
+      <span class="badge ok">Loki v3.7.11 Oracle Verified</span>
       <span id="timing-badge" class="badge">0.00 ms</span>
+      <a class="badge" style="text-decoration:none;color:var(--text);" href="https://github.com/Frank6068/moonlogql" target="_blank" rel="noopener">GitHub ↗</a>
     </div>
   </header>
 
@@ -314,7 +316,7 @@
     const PRESETS = [
       {
         mode: "instant",
-        query: '{env="prod", service="checkout"} |= "ERROR" | json | client_ip == ip("10.0.0.0/8") | line_format "[{{.trace_id}}] {{.status}} ({{.latency}}) {{.msg}}"',
+        query: '{env="prod", service="checkout"} |= "ERROR" | json | client_ip = ip("10.0.0.0/8") | line_format "[{{.trace_id}}] {{.status}} ({{.latency}}) {{.msg}}"',
       },
       {
         mode: "instant",

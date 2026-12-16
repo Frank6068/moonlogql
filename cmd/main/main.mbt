@@ -195,7 +195,7 @@ fn main {
     "[Case 5] Loki v3.7.11: Structured Metadata + `unpack` + `ip()` + Template `if`/`date` + Subquery + `label_replace`",
   )
   run_and_print(
-    engine, "{env=\"prod\", service=\"edge-pack\"} | trace_id == \"tr-88a1\" | unpack | pattern `<ip> - <user> \"<method> <path> <_>\" <status> <bytes>` | ip == ip(\"10.0.1.0/24\") | line_format `{{ __timestamp__ | date \"2006-01-02 15:04:05\" }} [{{ if ge (int .status) 500 }}CRIT{{ else }}OK{{ end }}] {{ .tenant | upper }} {{ .pod }} {{ .method }} {{ .path }}`",
+    engine, "{env=\"prod\", service=\"edge-pack\"} | trace_id = \"tr-88a1\" | unpack | pattern `<ip> - <user> \"<method> <path> <_>\" <status> <bytes>` | ip = ip(\"10.0.1.0/24\") | line_format `{{ __timestamp__ | date \"2006-01-02 15:04:05\" }} [{{ if ge (int .status) 500 }}CRIT{{ else }}OK{{ end }}] {{ .tenant | upper }} {{ .pod }} {{ .method }} {{ .path }}`",
     eval_ts,
   )
   run_and_print(

@@ -35,7 +35,7 @@ assert.ok(vErr.diagnostics.length > 0);
 const logRes = JSON.parse(
   api.run_query(
     dataset,
-    '{env="prod", service="checkout"} |= "ERROR" | json | client_ip == ip("10.0.0.0/8") | line_format "[{{.trace_id}}] {{.status}} {{.msg}}"',
+    '{env="prod", service="checkout"} |= "ERROR" | json | client_ip = ip("10.0.0.0/8") | line_format "[{{.trace_id}}] {{.status}} {{.msg}}"',
     "",
   ),
 );
