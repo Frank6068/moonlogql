@@ -12,10 +12,14 @@ All notable changes to `Frank6068/moonlogql` are documented in this file.
   - New `web_api/` (`pkgtype(kind: "foreign_library")` with `#export_name` and auto-generated TypeScript `.d.ts` declarations) exporting `version`, `demo_dataset`, `validate_query`, `run_query`, and `run_query_range`.
   - New zero-backend interactive Grafana-Loki-styled Playground in `web/index.html` with 6 SRE/Loki v3.7.11 presets, live validation, editable Loki Push JSON with Structured Metadata, Pretty & Loki API JSON views, and execution timing.
   - Automated Node.js ESM smoke test (`scripts/test_web_api.mjs`) and local verification harness (`scripts/verify_all.sh`, `scripts/verify_all.ps1`).
+- **Live Official Grafana Loki `v3.7.11` & `logcli v3.7.11` Differential Oracle**:
+  - Added automated live black-box differential oracle harness (`scripts/loki_oracle_diff.mjs`, `scripts/loki_oracle_config.yaml`, `.github/workflows/loki_oracle.yml`) comparing `moonlogql` directly against official Grafana `loki-linux-amd64` + `logcli-linux-amd64` `v3.7.11` binaries (**35/35 queries matched + live `logcli query` CLI check PASS**).
+  - Froze the exact 35-query live-verified corpus into offline 4-target MoonBit regression tests (`eval/logcli_oracle_test.mbt`), bringing total test count to **426 tests** across `wasm`, `wasm-gc`, `js`, and `native`.
+  - Added one-click GitHub Pages Playground deployment workflow (`.github/workflows/pages.yml`).
 - **Official `@bench.T` Benchmark Suite & Conformance Matrix**:
   - Added 9 release benchmarks in `eval/bench_test.mbt` covering parsing, log pipelines, pattern/IP/template extraction, binary-search range quantiles, 20-step matrices, subqueries, and hot alerting rules.
-  - Expanded test suite from 305 to **391 tests** across all 4 targets (`wasm`, `wasm-gc`, `js`, `native`), pushing library line coverage to **94.2%** (**93.5%** overall).
-  - Added `docs/VERIFICATION.md` documenting the 6-layer verification harness, real bugs caught, coverage, and verified Native & Wasm benchmarks.
+  - Expanded test suite from 305 to **426 tests** across all 4 targets (`wasm`, `wasm-gc`, `js`, `native`), pushing library line coverage to **94.2%** (**93.5%** overall).
+  - Added `docs/VERIFICATION.md` documenting the 7-layer verification harness, real bugs caught, live Loki `v3.7.11` oracle verification, coverage, and verified Native & Wasm benchmarks.
 - **Loki `v3.7.11` Syntax & Semantics**:
   - Added unary `+` support in metric expressions (`+42`, `+count_over_time(...)`) and label filter literals (`+100ms`, `-50ms`).
   - Enabled negative `offset` durations (`offset -5m`) in range aggregations and subqueries.

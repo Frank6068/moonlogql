@@ -1,0 +1,50 @@
+name: deploy-playground
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    name: Build & Deploy MoonLogQL Interactive Playground
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+
+      - name: Build JS/ESM release bundle & verify 6 Playground presets
+        run: |
+          moon update
+          moon build --target js --release
+          node scripts/test_web_api.mjs
+
+      - name: Stage static Playground site
+        run: |
+          mkdir -p _site
+          cp web/index.html _site/index.html
+          cp _build/js/release/build/web_api/web_api.js _site/moonlogql_engine.mjs
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

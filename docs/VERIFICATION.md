@@ -6,16 +6,17 @@ This document details the automated verification harness, differential conforman
 
 ## 1. Multi-Layer Verification Harness
 
-Every commit is validated by a 6-layer verification pipeline locally (`scripts/verify_all.sh` / `scripts/verify_all.ps1`) and automatically across **3 operating systems** (`ubuntu-latest`, `macos-latest`, `windows-latest`) in [`.github/workflows/stable_check.yml`](../.github/workflows/stable_check.yml):
+Every commit is validated by a 7-layer verification pipeline locally (`scripts/verify_all.sh` / `scripts/verify_all.ps1`) and automatically across **3 operating systems** (`ubuntu-latest`, `macos-latest`, `windows-latest`) in [`.github/workflows/stable_check.yml`](../.github/workflows/stable_check.yml) plus **live black-box differential oracle testing against official Grafana Loki `v3.7.11` + `logcli v3.7.11`** in [`.github/workflows/loki_oracle.yml`](../.github/workflows/loki_oracle.yml):
 
 | Layer | Command | What It Verifies |
 | --- | --- | --- |
 | **1. Static Analysis** | `moon check --deny-warn --target all` | Zero type errors and zero compiler warnings across `wasm`, `wasm-gc`, `js`, and `native`. |
 | **2. Canonical Format** | `moon fmt && git diff --exit-code` | Deterministic formatting across all `.mbt`, `.mbti`, and `README.mbt.md` files. |
 | **3. Full Multi-Target Build** | `moon build --target all` | Builds all library packages, `cmd/main` executable, and `web_api` (`foreign_library` with `#export_name` + `.d.ts`) on all 4 backends. |
-| **4. Unit & Conformance Suite** | `moon test --target all` & `--release` | Runs all **391 tests** (debug + release) across `wasm`, `wasm-gc`, `js`, and `native` = **3,128 test executions per OS**. |
+| **4. Unit & Conformance Suite** | `moon test --target all` & `--release` | Runs all **426 tests** (incl. frozen 35-query Loki `v3.7.11` oracle corpus, debug + release) across `wasm`, `wasm-gc`, `js`, and `native` = **3,408 test executions per OS**. |
 | **5. End-to-End Runtime Smoke** | `moon run cmd/main --target wasm` + `node scripts/test_web_api.mjs` | Runs the 5-scenario SRE CLI showcase in Wasm and verifies all 5 exported JS/ESM APIs & 6 Playground presets in Node.js. |
-| **6. Benchmark & Coverage Audit** | `moon bench --build-only --target wasm` & `moon coverage report` | Guarantees the `@bench.T` benchmark suite compiles cleanly and tracks line coverage across all packages. |
+| **6. Live Official Loki `v3.7.11` & `logcli` Oracle** | `node scripts/loki_oracle_diff.mjs` (CI workflow `loki-v3.7.11-oracle-diff`) | Downloads official Grafana `loki-linux-amd64` + `logcli-linux-amd64` `v3.7.11`, pushes Structured Metadata streams, executes **35 diverse LogQL queries + live `logcli query` CLI check** against BOTH official Loki `v3.7.11` and `moonlogql`, and asserts **35/35 exact equivalence**. |
+| **7. Benchmark & Coverage Audit** | `moon bench --build-only --target wasm` & `moon coverage report` | Guarantees the `@bench.T` benchmark suite compiles cleanly and tracks line coverage across all packages. |
 
 ---
 
@@ -51,6 +52,13 @@ Below are six concrete defects and performance bottlenecks discovered and fixed 
      - `eval_compiled_pipeline_entry` cloned the stream `Map[String, String]` and copied structured metadata *before* rejecting non-matching lines in leading `LineFilter` stages (`|=`, `!=`, `|~`, `!~`, `|>`, `!>`, `ip(...)`).
    - **Fix**: Introduced pre-compiled `PreparedQuery` plans + $O(\log N + K)$ binary-search windowing (`lower_bound_gt`/`lower_bound_ge`) + zero-allocation `lex_compare_string` + leading line-filter zero-allocation fast-path.
    - **Measured Result**: **1.85× to 4.49× speedup** across every hot workload (detailed below).
+
+7. **Canonical Loki `v3.7.11` Grammar Differences Caught by Live Official `loki` + `logcli v3.7.11` Oracle (`scripts/loki_oracle_diff.mjs`, `cmd/main/main.mbt`, `web/index.html`)**
+   - **Discovery**: Running our live black-box differential oracle against the actual official Grafana `loki-linux-amd64` + `logcli-linux-amd64` `v3.7.11` binaries (GitHub Actions Run `49757324932`) matched 28/35 on the first run and immediately exposed subtle real-world parser grammar constraints that informal docs often gloss over:
+     - Official Loki `v3.7.11` requires single `=` (not `==`) for string and `ip(...)` label equality (`| trace_id = "tr-902"`, `| client_ip = ip("10.0.0.0/8")`), reserving `==` for numeric/duration/bytes filters;
+     - Official Loki `v3.7.11` `| drop` conditional matchers use string/regex matcher operators (`status=~"2..|4.."`);
+     - Official Loki `v3.7.11` supports both positive and negative `offset` (`offset 1m` / `offset -1m`), while `@ <timestamp>` and `[range:step]` subqueries are PromQL-compatible extensions provided by `moonlogql` beyond raw Loki `v3.7.11`.
+   - **Fix & Result**: Aligned all canonical examples (`cmd/main`, `web/index.html`, `README.md`, `scripts/loki_oracle_diff.mjs`) to 100% paste-and-run official Loki `v3.7.11` syntax, achieved **35/35 MATCHED + live `logcli v3.7.11` CLI Check `PASS`** in GitHub Actions Run `49758009984`, and froze the exact 35-query corpus as an offline 4-target regression suite in [`eval/logcli_oracle_test.mbt`](../eval/logcli_oracle_test.mbt).
 
 ---
 

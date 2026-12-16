@@ -1,15 +1,16 @@
 # moonlogql
 
 [![CI](https://github.com/Frank6068/moonlogql/actions/workflows/stable_check.yml/badge.svg)](https://github.com/Frank6068/moonlogql/actions/workflows/stable_check.yml)
+[![Loki v3.7.11 Live Oracle](https://github.com/Frank6068/moonlogql/actions/workflows/loki_oracle.yml/badge.svg)](https://github.com/Frank6068/moonlogql/actions/workflows/loki_oracle.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 ![Spec: Grafana Loki v3.7.11 LogQL](https://img.shields.io/badge/LogQL%20Spec-Loki%20v3.7.11-orange)
-![Tests: 391 passing (4 targets)](https://img.shields.io/badge/tests-391%20passing%20(4%20targets)-brightgreen)
+![Tests: 426 passing (4 targets)](https://img.shields.io/badge/tests-426%20passing%20(4%20targets)-brightgreen)
 ![Coverage: 94.2% library / 93.5% overall](https://img.shields.io/badge/coverage-94.2%25%20lib%20%7C%2093.5%25%20total-brightgreen)
 ![Targets: wasm | wasm-gc | js | native](https://img.shields.io/badge/targets-wasm%20%7C%20wasm--gc%20%7C%20js%20%7C%20native-blue)
 
 A **pure MoonBit** implementation of the **Grafana Loki `v3.7` (`v3.7.11`) LogQL** parser, static validator, pre-compiled `PreparedQuery` execution planner, composable log pipeline extractor, full Go-template formatting engine, IPv4/IPv6 CIDR matcher, time-windowed log-to-metric query engine, and zero-backend browser JS/ESM Playground — with zero C FFI, zero external package dependencies, RE2-compatible regular expression translation, and Grafana Loki HTTP API v1 JSON ingestion/serialization.
 
-> **中文简介**：`moonlogql` 是一个对标 **Grafana Loki `v3.7`（`v3.7.11`）官方 LogQL 语言规范** 的纯 MoonBit 日志查询与指标聚合引擎（零外部依赖、零 C FFI，支持 `wasm` / `wasm-gc` / `js` / `native` 四后端）。已完整实现 Loki `v3.7.11` LogQL 全部标准查询语言语义：流选择器与结构化元数据、行过滤（含 `|>`/`!>`、`ip()`、`or`）、全部 5 类解析器（`json`/`logfmt --strict --keep-empty`/`pattern`/`regexp`/`unpack`）、匹配器版 `drop`/`keep`、完整 55+ 模板函数引擎（`if`/`else`/`with`/管道/Base64/JSON/`printf`/UTC 日期）、全部 15 种范围/解包聚合（含 `rate_counter`/`first_over_time`/`last_over_time`/`stddev_over_time`/`offset`/`@`/子查询 `[range:step]`）、10 种向量聚合、向量标签匹配（`on`/`ignoring`/`group_left`/`group_right`）、集合运算（`and`/`or`/`unless`）、内建函数（`label_replace`/`vector`/`sort`/`sort_desc`）、预编译查询计划 `PreparedQuery` + $O(\log N + K)$ 二分时间窗口切片、Loki HTTP API v1 JSON 编解码，以及纯前端浏览器交互式 LogQL Playground（`web_api/` + `web/index.html`）。**391 个单元与规范一致性测试四端全绿，库代码行覆盖率 94.2%（总覆盖率 93.5%）**。
+> **中文简介**：`moonlogql` 是一个对标 **Grafana Loki `v3.7`（`v3.7.11`）官方 LogQL 语言规范** 的纯 MoonBit 日志查询与指标聚合引擎（零外部依赖、零 C FFI，支持 `wasm` / `wasm-gc` / `js` / `native` 四后端）。已完整实现 Loki `v3.7.11` LogQL 全部标准查询语言语义：流选择器与结构化元数据、行过滤（含 `|>`/`!>`、`ip()`、`or`）、全部 5 类解析器（`json`/`logfmt --strict --keep-empty`/`pattern`/`regexp`/`unpack`）、匹配器版 `drop`/`keep`、完整 55+ 模板函数引擎（`if`/`else`/`with`/管道/Base64/JSON/`printf`/UTC 日期）、全部 15 种范围/解包聚合（含 `rate_counter`/`first_over_time`/`last_over_time`/`stddev_over_time`/`offset`/`@`/子查询 `[range:step]`）、10 种向量聚合、向量标签匹配（`on`/`ignoring`/`group_left`/`group_right`）、集合运算（`and`/`or`/`unless`）、内建函数（`label_replace`/`vector`/`sort`/`sort_desc`）、预编译查询计划 `PreparedQuery` + $O(\log N + K)$ 二分时间窗口切片、Loki HTTP API v1 JSON 编解码，以及纯前端浏览器交互式 LogQL Playground（`web_api/` + `web/index.html`）。已在 GitHub Actions 上直接与**官方 Grafana Loki `v3.7.11` + `logcli v3.7.11` 二进制实测对拍 35/35 全量一致**，**426 个单元与规范一致性测试四端全绿，库代码行覆盖率 94.2%（总覆盖率 93.5%）**。
 
 ---
 
@@ -69,7 +70,7 @@ Verified output across `wasm`, `wasm-gc`, `js`, and `native`:
     [validator] 1:1: `quantile_over_time` quantile must be between 0 and 1
 
 [Case 5] Loki v3.7.11: Structured Metadata + `unpack` + `ip()` + Template `if`/`date` + Subquery + `label_replace`
-  Query : {env="prod", service="edge-pack"} | trace_id == "tr-88a1" | unpack | pattern `<ip> - <user> "<method> <path> <_>" <status> <bytes>` | ip == ip("10.0.1.0/24") | line_format `{{ __timestamp__ | date "2006-01-02 15:04:05" }} [{{ if ge (int .status) 500 }}CRIT{{ else }}OK{{ end }}] {{ .tenant | upper }} {{ .pod }} {{ .method }} {{ .path }}`
+  Query : {env="prod", service="edge-pack"} | trace_id = "tr-88a1" | unpack | pattern `<ip> - <user> "<method> <path> <_>" <status> <bytes>` | ip = ip("10.0.1.0/24") | line_format `{{ __timestamp__ | date "2006-01-02 15:04:05" }} [{{ if ge (int .status) 500 }}CRIT{{ else }}OK{{ end }}] {{ .tenant | upper }} {{ .pod }} {{ .method }} {{ .path }}`
   Result:
     {bytes="1842", env="prod", ip="10.0.1.9", method="POST", path="/api/payment", pod="edge-01", service="edge-pack", status="503", tenant="acme", trace_id="tr-88a1", user="bob"}
       [1796817850000000000] 2026-12-09 12:04:10 [CRIT] ACME edge-01 POST /api/payment
@@ -93,7 +94,7 @@ node scripts/test_web_api.mjs
 python3 -m http.server 8080
 ```
 
-(You can also run `./scripts/build_web.sh` or `powershell -ExecutionPolicy Bypass -File scripts\build_web.ps1` to copy a standalone bundle into `web/moonlogql_engine.mjs`.)
+(You can also run `./scripts/build_web.sh` or `powershell -ExecutionPolicy Bypass -File scripts\build_web.ps1` to copy a standalone bundle into `web/moonlogql_engine.mjs`, or deploy to GitHub Pages in one click via the included [`.github/workflows/pages.yml`](.github/workflows/pages.yml) workflow.)
 
 ---
 
@@ -132,7 +133,7 @@ let matrix_out = engine.exec_range(
 
 // 3. Or run ad-hoc one-shot queries directly
 let out = engine.query(
-  "{env=\"prod\"} | trace_id == \"tr-001\" | json | line_format `{{ __timestamp__ | date \"2006-01-02\" }} [{{ .tenant | upper }}] {{ printf \"%d (%dms)\" (int .status) (int .latency_ms) }}`",
+  "{env=\"prod\"} | trace_id = \"tr-001\" | json | line_format `{{ __timestamp__ | date \"2006-01-02\" }} [{{ .tenant | upper }}] {{ printf \"%d (%dms)\" (int .status) (int .latency_ms) }}`",
   at_ns=t0 + 60L * sec,
 )
 match out.result {
@@ -175,7 +176,7 @@ Target specification: **Grafana Loki `v3.7` (`v3.7.11`) LogQL Query Language & T
 | **Range Aggregations & Unwrap** | ✅ | All 15 functions: `count_over_time` (log & unwrapped), `rate` (log & unwrapped), `rate_counter` (reset-aware), `bytes_over_time`, `bytes_rate`, `sum_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `first_over_time`, `last_over_time`, `stddev_over_time`, `stdvar_over_time`, `quantile_over_time`, `absent_over_time`; `unwrap` (`duration`/`duration_seconds`/`bytes`); positive & negative `offset`, `@ <timestamp>`, and subqueries (`[range:step]` / `[range:]`) |
 | **Vector Aggregations & Functions** | ✅ | All 10 vector aggs (`sum`, `avg`, `count`, `min`, `max`, `topk`, `bottomk`, `approx_topk`, `stdvar`, `stddev` with leading/trailing `by`/`without`) + `label_replace`, `vector`, `sort`, `sort_desc` |
 | **Binary Ops & Vector Matching** | ✅ | `+`, `-`, `*`, `/`, `%`, `^`, unary `+`/`-`, comparisons + `bool`, logical set ops (`and`, `or`, `unless`), `on(...)` / `ignoring(...)`, `group_left(...)` / `group_right(...)` |
-| **Execution Engine & Conformance** | ✅ | Pre-compiled `PreparedQuery` plans, $O(\log N + K)$ binary-search windowing, `load_loki_json` / `to_loki_json`, **391 unit & Loki `v3.7.11` conformance tests** across 4 targets (**94.2% library coverage**) |
+| **Execution Engine & Conformance** | ✅ | Pre-compiled `PreparedQuery` plans, $O(\log N + K)$ binary-search windowing, `load_loki_json` / `to_loki_json`, **35/35 live differential oracle match vs. official Grafana Loki `v3.7.11` & `logcli v3.7.11`**, **426 unit & conformance tests** across 4 targets (**94.2% library coverage**) |
 
 ---
 
@@ -208,12 +209,13 @@ moonlogql/
 │   ├── plan.mbt       # Pre-compiled PreparedQuery IR & O(log N) binary-search helpers
 │   ├── eval.mbt       # Static validator, fast-path pipeline & metric engine, subqueries
 │   ├── bench_test.mbt # Official @bench.T release benchmark suite (9 workloads)
+│   ├── logcli_oracle_test.mbt # Frozen 35-query live-verified Loki v3.7.11 & logcli oracle suite
 │   └── *_test.mbt     # Unit, differential oracle & Loki v3.7.11 conformance matrix suites
 ├── web_api/           # Pure-MoonBit foreign_library (#export_name) JS/ESM + .d.ts API
 ├── web/index.html     # Zero-backend interactive Grafana-Loki-styled LogQL Playground
 ├── cmd/main/          # 5-scenario runnable SRE & Loki v3.7.11 showcase CLI
 ├── docs/VERIFICATION.md # Harness report, real bugs caught, coverage & verified benchmarks
-├── scripts/           # verify_all.{sh,ps1}, build_web.{sh,ps1}, test_web_api.mjs
+├── scripts/           # loki_oracle_diff.mjs, verify_all.{sh,ps1}, build_web.{sh,ps1}, test_web_api.mjs
 └── moonlogql.mbt      # Root public facade (parse, validate, prepare, new_engine, re-exported types)
 ```
 
@@ -233,13 +235,14 @@ moon fmt && git diff --exit-code
 # Build all targets (library + CLI + foreign_library)
 moon build --target all
 
-# Run all 391 unit & Loki v3.7.11 conformance tests across wasm, wasm-gc, js, and native (debug & release)
+# Run all 426 unit, Loki v3.7.11 oracle & conformance tests across wasm, wasm-gc, js, and native (debug & release)
 moon test --target all
 moon test --target all --release
 
-# Run the end-to-end 5-scenario CLI showcase and JS/ESM Playground smoke test
+# Run the end-to-end 5-scenario CLI showcase, JS/ESM Playground smoke test, and 35-query oracle suite
 moon run cmd/main --target wasm
 moon build --target js --release && node scripts/test_web_api.mjs
+node scripts/loki_oracle_diff.mjs --local-only
 
 # Run release benchmarks
 moon bench --release --target native
