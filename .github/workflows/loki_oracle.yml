@@ -1,0 +1,58 @@
+name: loki-v3.7.11-oracle-diff
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  oracle-diff:
+    name: Differential Oracle vs Official Grafana Loki v3.7.11 & logcli
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+
+      - name: Build moonlogql JS/ESM release bundle
+        run: |
+          moon update
+          moon build --target js --release
+
+      - name: Download official Grafana Loki v3.7.11 & logcli v3.7.11
+        run: |
+          mkdir -p /tmp/loki-bin /tmp/loki-oracle
+          curl -fLsS -o /tmp/loki-bin/loki.zip "https://github.com/grafana/loki/releases/download/v3.7.11/loki-linux-amd64.zip"
+          curl -fLsS -o /tmp/loki-bin/logcli.zip "https://github.com/grafana/loki/releases/download/v3.7.11/logcli-linux-amd64.zip"
+          unzip -o -q /tmp/loki-bin/loki.zip -d /tmp/loki-bin
+          unzip -o -q /tmp/loki-bin/logcli.zip -d /tmp/loki-bin
+          chmod +x /tmp/loki-bin/loki-linux-amd64 /tmp/loki-bin/logcli-linux-amd64
+          /tmp/loki-bin/loki-linux-amd64 --version
+          /tmp/loki-bin/logcli-linux-amd64 --version
+
+      - name: Run 35-query live differential oracle against Loki v3.7.11 + logcli v3.7.11
+        run: |
+          /tmp/loki-bin/loki-linux-amd64 -config.file=scripts/loki_oracle_config.yaml > /tmp/loki-oracle/loki.log 2>&1 &
+          LOKI_PID=$!
+          trap 'kill $LOKI_PID 2>/dev/null || true' EXIT
+          LOKI_ADDR=http://127.0.0.1:3100 \
+          LOGCLI_BIN=/tmp/loki-bin/logcli-linux-amd64 \
+          ORACLE_REPORT_OUT=/tmp/loki-oracle/report.json \
+          node scripts/loki_oracle_diff.mjs
+
+      - name: Print Loki server log on failure
+        if: failure()
+        run: |
+          echo "=== /tmp/loki-oracle/loki.log ==="
+          tail -n 100 /tmp/loki-oracle/loki.log || true
+
+      - name: Upload differential oracle report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: loki-v3.7.11-oracle-report
+          path: /tmp/loki-oracle/report.json
+          if-no-files-found: ignore
