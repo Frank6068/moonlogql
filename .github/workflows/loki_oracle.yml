@@ -35,6 +35,12 @@ jobs:
 
       - name: Run 35-query live differential oracle against Loki v3.7.11 + logcli v3.7.11
         run: |
+          if ! /tmp/loki-bin/loki-linux-amd64 -config.file=scripts/loki_oracle_config.yaml -verify-config > /tmp/loki-oracle/verify.log 2>&1; then
+            ERR=$(tr '\n' ' ' < /tmp/loki-oracle/verify.log | head -c 700)
+            echo "::error title=Loki Verify Config Failed::${ERR}"
+            cat /tmp/loki-oracle/verify.log
+            exit 1
+          fi
           /tmp/loki-bin/loki-linux-amd64 -config.file=scripts/loki_oracle_config.yaml > /tmp/loki-oracle/loki.log 2>&1 &
           LOKI_PID=$!
           trap 'kill $LOKI_PID 2>/dev/null || true' EXIT
@@ -48,6 +54,10 @@ jobs:
         run: |
           echo "=== /tmp/loki-oracle/loki.log ==="
           tail -n 100 /tmp/loki-oracle/loki.log || true
+          LOKI_TAIL=$(tail -n 15 /tmp/loki-oracle/loki.log 2>/dev/null | tr '\n' ' ' | head -c 700 || true)
+          if [ -n "$LOKI_TAIL" ]; then
+            echo "::error title=Loki Server Tail::${LOKI_TAIL}"
+          fi
 
       - name: Upload differential oracle report
         if: always()

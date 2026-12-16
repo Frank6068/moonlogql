@@ -566,60 +566,91 @@ if (localOnly) {
   process.exit(0);
 }
 
-await waitForLokiReady();
-await pushToLoki();
+function emitAnnotation(level, title, msg) {
+  const safe = String(msg).replace(/\r?\n/g, " | ").slice(0, 800);
+  console.log(`::${level} title=${title}::${safe}`);
+}
+
+try {
+  await waitForLokiReady();
+  await pushToLoki();
+} catch (err) {
+  emitAnnotation("error", "Loki Setup/Push Failed", err.message || String(err));
+  throw err;
+}
 
 let logcliVersion = "not-invoked";
+let logcliOk = true;
 if (logcliBin) {
-  logcliVersion = execFileSync(logcliBin, ["--version"], { encoding: "utf8" }).trim();
-  console.log(`Official logcli version:\n${logcliVersion}\n`);
-  // Direct official `logcli query` CLI smoke check against live Loki v3.7.11
-  const fromIso = new Date(t0Sec * 1000).toISOString();
-  const toIso = new Date((t0Sec + 120) * 1000).toISOString();
-  const cliOut = execFileSync(
-    logcliBin,
-    [
-      "query",
-      `--addr=${lokiAddr}`,
-      `--from=${fromIso}`,
-      `--to=${toIso}`,
-      "--forward",
-      "-o",
-      "raw",
-      "--quiet",
-      '{env="prod", service="edge-pack"} | trace_id == "tr-p01" | unpack | pattern `<ip> - <user> "<method> <path> <_>" <status> <bytes>` | line_format `[{{ if ge (int .status) 500 }}CRIT{{ else }}OK{{ end }}] {{ .tenant | upper }} {{ .pod }} {{ .method }} {{ .path }}`',
-    ],
-    { encoding: "utf8" },
-  ).trim();
-  console.log(`[logcli CLI live output]: ${cliOut}`);
-  assert.equal(cliOut, "[CRIT] ACME edge-01 POST /api/pay");
+  try {
+    logcliVersion = execFileSync(logcliBin, ["--version"], { encoding: "utf8" }).trim();
+    console.log(`Official logcli version:\n${logcliVersion}\n`);
+    const fromIso = new Date(t0Sec * 1000).toISOString();
+    const toIso = new Date((t0Sec + 120) * 1000).toISOString();
+    const cliOut = execFileSync(
+      logcliBin,
+      [
+        "query",
+        `--addr=${lokiAddr}`,
+        `--from=${fromIso}`,
+        `--to=${toIso}`,
+        "--forward",
+        "-o",
+        "raw",
+        "--quiet",
+        '{env="prod", service="edge-pack"} | trace_id == "tr-p01" | unpack | pattern `<ip> - <user> "<method> <path> <_>" <status> <bytes>` | line_format `[{{ if ge (int .status) 500 }}CRIT{{ else }}OK{{ end }}] {{ .tenant | upper }} {{ .pod }} {{ .method }} {{ .path }}`',
+      ],
+      { encoding: "utf8" },
+    ).trim();
+    console.log(`[logcli CLI live output]: ${cliOut}`);
+    assert.equal(cliOut, "[CRIT] ACME edge-01 POST /api/pay");
+    emitAnnotation("notice", "logcli v3.7.11 CLI Check", `PASS: ${cliOut}`);
+  } catch (err) {
+    logcliOk = false;
+    emitAnnotation("error", "logcli CLI Check Failed", err.stderr || err.message || String(err));
+  }
 }
 
 const failures = [];
 const summary = [];
 
 for (const q of QUERIES) {
-  const moonLoki = runMoon(q);
-  const oracleLoki = await runLokiOracle(q);
-  const moonNorm = normalizeLokiResult(moonLoki);
-  const oracleNorm = normalizeLokiResult(oracleLoki);
-  const diff = compareNormalized(q.id, oracleNorm, moonNorm);
-  summary.push({
-    id: q.id,
-    kind: q.kind,
-    query: q.query,
-    resultType: oracleNorm.resultType,
-    items: oracleNorm.rows ? oracleNorm.rows.length : 1,
-    matched: diff === null,
-    diff,
-  });
-  if (diff) {
-    console.error(`[FAIL] ${q.id}\n  query: ${q.query}\n  ${diff}`);
-    failures.push({ id: q.id, query: q.query, diff });
-  } else {
-    console.log(
-      `[MATCH] ${q.id} (${oracleNorm.resultType}, items=${oracleNorm.rows ? oracleNorm.rows.length : 1})`,
-    );
+  try {
+    const moonLoki = runMoon(q);
+    const oracleLoki = await runLokiOracle(q);
+    const moonNorm = normalizeLokiResult(moonLoki);
+    const oracleNorm = normalizeLokiResult(oracleLoki);
+    const diff = compareNormalized(q.id, oracleNorm, moonNorm);
+    summary.push({
+      id: q.id,
+      kind: q.kind,
+      query: q.query,
+      resultType: oracleNorm.resultType,
+      items: oracleNorm.rows ? oracleNorm.rows.length : 1,
+      matched: diff === null,
+      diff,
+    });
+    if (diff) {
+      console.error(`[FAIL] ${q.id}\n  query: ${q.query}\n  ${diff}`);
+      failures.push({ id: q.id, query: q.query, diff });
+    } else {
+      console.log(
+        `[MATCH] ${q.id} (${oracleNorm.resultType}, items=${oracleNorm.rows ? oracleNorm.rows.length : 1})`,
+      );
+    }
+  } catch (err) {
+    const msg = err.message || String(err);
+    console.error(`[ERR] ${q.id}: ${msg}`);
+    failures.push({ id: q.id, query: q.query, diff: msg });
+    summary.push({
+      id: q.id,
+      kind: q.kind,
+      query: q.query,
+      resultType: "error",
+      items: 0,
+      matched: false,
+      diff: msg,
+    });
   }
 }
 
@@ -641,9 +672,12 @@ if (reportOut) {
   );
 }
 
-console.log(
-  `\n=== Grafana Loki v3.7.11 Differential Oracle Summary: ${QUERIES.length - failures.length}/${QUERIES.length} MATCHED ===`,
-);
-if (failures.length > 0) {
+const headline = `Grafana Loki v3.7.11 Differential Oracle: ${QUERIES.length - failures.length}/${QUERIES.length} MATCHED`;
+console.log(`\n=== ${headline} ===`);
+emitAnnotation(failures.length === 0 && logcliOk ? "notice" : "error", "Oracle Summary", headline);
+for (const f of failures.slice(0, 8)) {
+  emitAnnotation("error", `Diff ${f.id}`, f.diff);
+}
+if (failures.length > 0 || !logcliOk) {
   process.exit(1);
 }
